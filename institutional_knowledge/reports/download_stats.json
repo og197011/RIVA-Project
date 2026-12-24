@@ -1,0 +1,12 @@
+{
+  "total_discovered": 5420,
+  "downloaded_unique": 2854,
+  "duplicates": 44,
+  "inaccessible": 2,
+  "broken_links": 202,
+  "unavailable": 35,
+  "privacy_excluded": 2283,
+  "total_bytes": 1912960619,
+  "elapsed_seconds": 360.3,
+  "total_mb": 1824.34
+}

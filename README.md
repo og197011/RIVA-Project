@@ -1,228 +1,48 @@
-# RVRJC Helper
-
-Build a responsive prototype website (mobile-first, works on desktop too) for
-
-"RVRJC Assistant" — a demo landing page for an Engineering Day hackathon.
-
-No build tools — plain HTML/CSS/JS, single page app with client-side routing
-
-so the chat widget persists across page/section changes.
-
-
-
-=== TOP DISCLAIMER BAR ===
-
-Full-width navy blue (#0d2a5c) bar, centered text, white:
-
-- Small flask/beaker icon + "RVRJC Assistant – Prototype Website"
-
-- Line 2 (smaller, lighter): "(For Demonstration Only)"
-
-- Line 3 (small, muted white): "This is a prototype built for Engineering Day
-
-  Presentation. Not an official website."
-
-
-
-=== HEADER ===
-
-White background, bottom border.
-
-- Left: circular college crest logo (img src="LOGO_URL", placeholder ok),
-
-  next to it stacked text: "R.V.R. & J.C." (bold navy, larger) /
-
-  "COLLEGE OF ENGINEERING" (bold navy, smaller) / "(AUTONOMOUS)" (orange, small)
-
-- Right: hamburger menu icon (opens a slide-out nav on mobile)
-
-
-
-=== HERO ===
-
-Full-width photo of the college building (img src="COLLEGE_PHOTO_URL",
-
-placeholder allowed), ~240px tall, object-fit cover, no overlay text needed.
-
-
-
-=== SECONDARY NAV (icon tabs, horizontal, scrollable on mobile) ===
-
-Home (house icon, active/underlined navy) | Academics (cap icon) |
-
-Examinations (calendar icon) | Admissions (people icon) |
-
-Departments (building icon) | More (••• icon)
-
-Clicking a tab switches the visible page section via client-side routing —
-
-DO NOT reload the page, since the chat widget below must persist.
-
-
-
-=== QUICK ACTIONS GRID (on Home) ===
-
-Section title "Quick actions" (bold, left-aligned).
-
-2-column grid (stacks to 1 column under 480px) of 8 cards, each:
-
-white bg, light border, rounded corners, icon in a pale blue circle,
-
-bold title, gray description line below:
-
-1. Academic Calendar — "View academic schedules and important dates."
-
-2. Admission Process — "Understand admissions and official links."
-
-3. Exam Time Table — "Find examination schedules and notices."
-
-4. Departments — "Explore departments and academic programmes."
-
-5. Results — "Check published examination results."
-
-6. Placements — "Placement cell and career support."
-
-7. Fees — "Fee information and official payment page."
-
-8. Notices — "Latest official notices and circulars."
-
-Each card is clickable and sends its title as a preset question to the
-
-chat widget below (scroll to it and auto-fill + send).
-
-
-
-=== RASA CHAT WIDGET (INLINE CARD, always visible below quick actions
-
-    on every page/section — this is the persistent part) ===
-
-Card with rounded corners, subtle shadow.
-
-Header: navy blue bar, shield+plus icon, "RVRJC Assistant" bold white text,
-
-right-aligned green dot + "Online" text.
-
-Body (white bg):
-
-- "Namaste! 🙏" (bold)
-
-- "I'm your RVRJC Assistant."
-
-- Gray subtext: "Ask me anything about admissions, academics, examinations,
-
-  placements, departments, facilities and more. Every answer is linked to
-
-  an official RVRJC source — and I can also help with general questions."
-
-- Label "QUICK ACTIONS" (small, gray, letter-spaced)
-
-- 2-column grid of 8 pill/outline buttons (same 8 topics as above, each with
-
-  a small icon): clicking sends that as a preset question
-
-- Chat message log area (initially empty, appears once messages exist):
-
-  user messages right-aligned navy bubbles, bot messages left-aligned gray
-
-  bubbles, bot bubbles can include an optional "Open Official Page →" link
-
-  button if the response includes a sourceUrl
-
-- Typing indicator (3 bouncing dots) while waiting on a response
-
-- Bottom: rounded input field "Type your question..." + mic icon (visual
-
-  only, no real voice logic needed) + circular navy send button (paper
-
-  plane icon)
-
-- Footer caption, centered, small gray: "Powered by RASA AI Assistant ·
-
-  Official RVRJC website"
-
-
-
-This whole widget must be ONE reusable component mounted once in the page
-
-shell (not re-created per section) so switching tabs above never resets
-
-the conversation or loses scroll position.
-
-
-
-=== COMMON STUDENT QUESTIONS (below the widget, on Home) ===
-
-Section title "Common student questions" (bold).
-
-List of rows, each: white bg, border, "?" icon in a circle, question text,
-
-chevron-right icon on the far right, clickable (sends the question to the
-
-widget). Seed with: "Where can I find the academic calendar?",
-
-"How do I pay 2nd year fees?", "When is the next exam timetable released?",
-
-"How do I apply for a bonafide certificate?"
-
-
-
-=== BACKEND BEHAVIOR (describe as comments near the fetch call) ===
-
-On send, POST { question } to const API_URL = "https://YOUR_BACKEND/ask".
-
-Expected response: { answer, sourceLabel?, sourceUrl?, mode: "rvrjc" | "general" }.
-
-Backend logic to implement server-side (note this in a comment block, not
-
-in the frontend JS):
-
-  1. Embed the question, search the RVRJC knowledge base (Supabase/pgvector).
-
-  2. If a chunk matches above a similarity threshold → answer from that
-
-     chunk only, attach mode:"rvrjc" and the real sourceUrl. Never invent
-
-     an RVRJC-specific fact that isn't in a retrieved chunk.
-
-  3. If nothing matches well (question isn't about RVRJC — e.g. general
-
-     knowledge, math, definitions, "who is the PM of India") → fall back
-
-     to the LLM's normal knowledge, answer normally, attach mode:"general"
-
-     and omit sourceUrl.
-
-  4. If mode is "rvrjc" but still no chunk clears the threshold, answer:
-
-     "I couldn't find verified RVRJC information on this — you may want
-
-     to check with the college office directly."
-
-
-
-Output as one HTML file with inline <style> and <script>, using
-
-placeholder image URLs where noted, ready to paste into Lovable/Base44.
-
-This project was built with [Lovable](https://lovable.dev).
-
-**Live app**: https://rvrjc-assist-hub.lovable.app
-
-## Build with Lovable
-
-Continue developing this project in the [Lovable editor](https://lovable.dev/projects/009f49be-91a7-4a51-bf92-045b8be20bde).
-
-- **Ship faster**: describe what you want to build and Lovable handles the code.
-- **Stay in sync**: every change made in Lovable is committed straight to this repository.
-- **Full ownership**: this code is yours. Push to `main` on GitHub and your changes sync back into Lovable, ready for your next prompt.
-
-## Development
-
-Prefer working locally? You need Node.js and npm — [install with nvm](https://github.com/nvm-sh/nvm#installing-and-updating).
+# RIVA — RVRJC Intelligent Virtual Assistant
+
+Institution-specific academic AI assistant, strict regulation-aware document retrieval engine, searchable institutional document repository, and notices archive for **R.V.R. & J.C. College of Engineering (Autonomous), Chowdavaram, Guntur, Andhra Pradesh, India**.
+
+- **Repository:** https://github.com/og197011/RIVA-Project
+- **Upstream origin:** https://github.com/manigopal3578-sketch/rvrjc-assist-hub
+- **Public Netlify URL:** https://riva-project.netlify.app/
+- **Official College Website:** https://rvrjcce.ac.in
+
+## Key Capabilities
+
+- **Strict Academic Document Retrieval (`Regulation + Subject Code + Document Type`)**
+  - Standardizes formatting (`R-24 CS-215 syllabus`, `CS215 R24 PDF`, `R24 CS215 syllabus`) without ever modifying identifiers.
+  - Never silently substitutes `R24` for `R20`, `CS215` for `CS216`, Theory for Laboratory, Syllabus for Question Bank, or one department for another.
+  - Requests clarification when identifiers are missing (`CS215 syllabus`, `R24 syllabus`, `DAA syllabus`) and supports multi-turn resolution.
+  - Supports course comparisons, academic regulation queries, SGPA/CGPA guidance, and prompt-injection defense.
+- **Institutional Document Library (`/api/public/documents`)**
+  - Server-side paginated search and filtering by exact subject code, regulation (`R26`, `R25`, `R24`, `R21`, `R20`, `R18`, `R17`, `R16`, `R12`), department (all 14+ engineering departments, MCA, MBA, BBA, basic sciences, institutional), category, file format, and verification status.
+  - Inline preview modal + direct official download + source-page traceability + SHA-256 checksums.
+- **Notices & Circulars Archive (`/api/public/notices`)**
+  - Filter by keyword, department, regulation, category, month, year, and publication-date sort order.
+  - Separates actual publication dates from collection dates.
+- **Live Coverage & Verification Census (`/api/public/stats`)**
+  - Transparent breakdown of verified official, unverified (needs review), duplicate, broken, inaccessible, unavailable, and privacy-excluded records.
+- **Security Hardening**
+  - Per-IP sliding-window rate limiting, input validation & length caps, safe official URL allowlist, `X-Content-Type-Options: nosniff` / `Referrer-Policy` headers, prompt-injection blocking & document-text sanitization, and React JSX auto-escaping (removed legacy `innerHTML` sinks).
+  - No hardcoded secrets or dead webhook URLs in frontend or backend code.
+
+## Historical Assets Preservation
+
+- Protected baseline n8n workflow: `jsrtESRRDmjoBfcE` (untouched)
+- Candidate n8n workflow: `uP8GT0GZSUiKs0ml` (untouched)
+- Historical canonical KB V3: `datasets/normalized_institutional_kb_v3.json` (SHA-256 `966f64425a3791d7feb6093caddc449f027a95c130d5ae71b17b845c3b4cee63`) — never overwritten.
+- Active knowledge layer: additive, versioned **RIVA Institutional KB v4.0.0** (`institutional_knowledge/metadata/` & `public/data/`).
+
+## Local Development & Build
 
 ```sh
-git clone <this-repository-url>
-cd <repository-name>
-npm i
+npm install
 npm run dev
+npm run build
 ```
+
+See `.env.example` for optional server-side environment variables.
+
+## Deployment (Netlify)
+
+This project is a TanStack Start (React 19 + Vite + Nitro) full-stack application with SSR and serverless API routes (`/api/public/ask`, `/api/public/documents`, `/api/public/notices`, `/api/public/stats`). Static assets in `public/img/` replace the broken legacy Lovable `/__l5e/` asset references.

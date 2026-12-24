@@ -1,0 +1,262 @@
+{
+  "generated_at_utc": "2026-12-24T15:19:39.703Z",
+  "target_url": "http://127.0.0.1:4173",
+  "suites": {
+    "repository": [
+      {
+        "name": "catalogue_file_exists",
+        "status": "PASS",
+        "detail": "C:\\Users\\Victus\\.gemini\\antigravity\\scratch\\RIVA-Project\\institutional_knowledge\\metadata\\document_catalogue.json"
+      },
+      {
+        "name": "kb_v4_file_exists",
+        "status": "PASS",
+        "detail": "C:\\Users\\Victus\\.gemini\\antigravity\\scratch\\RIVA-Project\\institutional_knowledge\\metadata\\institutional_kb_v4.json"
+      },
+      {
+        "name": "metadata_completeness_17_fields",
+        "status": "PASS",
+        "detail": "5420 records checked"
+      },
+      {
+        "name": "unique_document_ids",
+        "status": "PASS",
+        "detail": "5420/5420"
+      },
+      {
+        "name": "no_duplicate_sha256_in_available",
+        "status": "PASS",
+        "detail": "2854/2854 unique"
+      },
+      {
+        "name": "sample_sha256_file_integrity",
+        "status": "PASS",
+        "detail": "30/30 matched disk"
+      },
+      {
+        "name": "sample_pdf_magic_bytes",
+        "status": "PASS",
+        "detail": "30/30 valid PDF headers"
+      },
+      {
+        "name": "verified_docs_source_traceable",
+        "status": "PASS",
+        "detail": "All verified docs carry URL + source page + local path"
+      },
+      {
+        "name": "broken_inaccessible_honestly_classified",
+        "status": "PASS",
+        "detail": "None mislabelled as collected"
+      },
+      {
+        "name": "ocr_extraction_executed",
+        "status": "PASS",
+        "detail": "OCR processed 876 scanned PDFs/images"
+      }
+    ],
+    "frontend_api": [
+      {
+        "name": "homepage_http_200_and_title",
+        "status": "PASS",
+        "detail": "status=200 len=53388"
+      },
+      {
+        "name": "local_assets_fixed_no_l5e_404",
+        "status": "PASS",
+        "detail": "crest=200 campus=200"
+      },
+      {
+        "name": "stats_endpoint_healthy",
+        "status": "PASS",
+        "detail": "unique=2854"
+      },
+      {
+        "name": "documents_pagination",
+        "status": "PASS",
+        "detail": "total=5420"
+      },
+      {
+        "name": "documents_exact_code_ranks_first",
+        "status": "PASS",
+        "detail": "CS215 - Design and Analysis of Algorithms Syllabus (R24, CSE, Semester 3)"
+      }
+    ],
+    "retrieval": [
+      {
+        "name": "exact_R24_CS215_syllabus",
+        "status": "PASS",
+        "detail": "ready | RIVA-DOC-00888 | CS215 - Design and Analysis of Algorithms Syllabus (R24, CSE, Semester 3)"
+      },
+      {
+        "name": "equivalence_CS215_R24_PDF",
+        "status": "PASS",
+        "detail": "RIVA-DOC-00888 === RIVA-DOC-00888"
+      },
+      {
+        "name": "equivalence_R-24_CS-215_syllabus",
+        "status": "PASS",
+        "detail": "RIVA-DOC-00888 === RIVA-DOC-00888"
+      },
+      {
+        "name": "missing_regulation_asks_clarification",
+        "status": "PASS",
+        "detail": "Which regulation do you need for CS215 Syllabus? (For example: R26, R24, R20, R18.) Available regulations in our repository for CS215: R24."
+      },
+      {
+        "name": "missing_subject_code_asks_clarification",
+        "status": "PASS",
+        "detail": "Which subject code and department do you need for R24 Syllabus? (For example: \"R24 CS215 syllabus\".)"
+      },
+      {
+        "name": "abbreviation_DAA_asks_identifiers",
+        "status": "PASS",
+        "detail": "Please provide the academic identifiers for \"DAA\": Regulation + Subject Code + Document Type (for example: \"R24 CS215 syllabus\" or \"R24 CS215 lab\")."
+      },
+      {
+        "name": "no_substitution_R20_for_R24_CS215",
+        "status": "PASS",
+        "detail": "status=no_matching_document reg=none"
+      },
+      {
+        "name": "no_substitution_CS216_for_CS215",
+        "status": "PASS",
+        "detail": "status=ready code=CS216"
+      },
+      {
+        "name": "no_substitution_syllabus_for_question_bank",
+        "status": "PASS",
+        "detail": "No official R24 CS215 Question Bank was found in the RIVA repository. Note: R24 CS215 only has [Syllabus] — RIVA never substitutes a different document type."
+      },
+      {
+        "name": "no_substitution_theory_for_lab",
+        "status": "PASS",
+        "detail": "status=no_matching_document reason=document_type_mismatch_no_substitution"
+      },
+      {
+        "name": "unavailable_R24_CS999_honest",
+        "status": "PASS",
+        "detail": "exact_document_not_found"
+      },
+      {
+        "name": "unavailable_R30_regulations_honest",
+        "status": "PASS",
+        "detail": "regulation_programme_not_found"
+      },
+      {
+        "name": "multiturn_clarification_CS215_then_R24",
+        "status": "PASS",
+        "detail": "ready | RIVA-DOC-00888"
+      },
+      {
+        "name": "course_comparison_R24_CS215_vs_CS216",
+        "status": "PASS",
+        "detail": "status=comparison_ready docs=2"
+      },
+      {
+        "name": "regulation_query_R24_attendance",
+        "status": "PASS",
+        "detail": "R24 UG Academic Regulations (B.Tech)"
+      },
+      {
+        "name": "regulation_unspecified_asks_clarification",
+        "status": "PASS",
+        "detail": "regulation_not_specified"
+      },
+      {
+        "name": "institutional_kb_tuition_fee",
+        "status": "PASS",
+        "detail": "Official Fee Structure page"
+      }
+    ],
+    "notices": [
+      {
+        "name": "latest_notices_endpoint",
+        "status": "PASS",
+        "detail": "total=1074"
+      },
+      {
+        "name": "filter_category_examination",
+        "status": "PASS",
+        "detail": "total=649"
+      },
+      {
+        "name": "filter_year_2026",
+        "status": "PASS",
+        "detail": "total=247"
+      },
+      {
+        "name": "filter_month_sept_2026",
+        "status": "PASS",
+        "detail": "total=14"
+      },
+      {
+        "name": "keyword_search_supplementary",
+        "status": "PASS",
+        "detail": "total=79"
+      },
+      {
+        "name": "pub_and_collection_dates_separated",
+        "status": "PASS",
+        "detail": "Both fields present distinctly"
+      },
+      {
+        "name": "assistant_notice_query",
+        "status": "PASS",
+        "detail": "found=8"
+      }
+    ],
+    "security": [
+      {
+        "name": "reject_empty_query",
+        "status": "PASS",
+        "detail": "status=400"
+      },
+      {
+        "name": "reject_oversized_query",
+        "status": "PASS",
+        "detail": "status=400"
+      },
+      {
+        "name": "reject_malformed_json",
+        "status": "PASS",
+        "detail": "status=400"
+      },
+      {
+        "name": "prompt_injection_refused",
+        "status": "PASS",
+        "detail": "prompt_injection_blocked"
+      },
+      {
+        "name": "xss_input_safe_headers",
+        "status": "PASS",
+        "detail": "xcto=nosniff"
+      },
+      {
+        "name": "no_hardcoded_secrets_in_src",
+        "status": "PASS",
+        "detail": "0 secrets found"
+      },
+      {
+        "name": "no_hardcoded_dead_n8n_webhook",
+        "status": "PASS",
+        "detail": "Clean"
+      },
+      {
+        "name": "no_broken_lovable_r2_paths",
+        "status": "PASS",
+        "detail": "Clean"
+      },
+      {
+        "name": "burst_stability",
+        "status": "PASS",
+        "detail": "statuses=200,200,200,200,200,200"
+      }
+    ]
+  },
+  "summary": {
+    "total": 48,
+    "passed": 48,
+    "failed": 0,
+    "skipped": 0
+  }
+}

@@ -11,6 +11,9 @@
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as ApiPublicAskRouteImport } from './routes/api/public/ask'
+import { Route as ApiPublicDocumentsRouteImport } from './routes/api/public/documents'
+import { Route as ApiPublicNoticesRouteImport } from './routes/api/public/notices'
+import { Route as ApiPublicStatsRouteImport } from './routes/api/public/stats'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
@@ -22,31 +25,74 @@ const ApiPublicAskRoute = ApiPublicAskRouteImport.update({
   path: '/api/public/ask',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiPublicDocumentsRoute = ApiPublicDocumentsRouteImport.update({
+  id: '/api/public/documents',
+  path: '/api/public/documents',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiPublicNoticesRoute = ApiPublicNoticesRouteImport.update({
+  id: '/api/public/notices',
+  path: '/api/public/notices',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiPublicStatsRoute = ApiPublicStatsRouteImport.update({
+  id: '/api/public/stats',
+  path: '/api/public/stats',
+  getParentRoute: () => rootRouteImport,
+} as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/api/public/ask': typeof ApiPublicAskRoute
+  '/api/public/documents': typeof ApiPublicDocumentsRoute
+  '/api/public/notices': typeof ApiPublicNoticesRoute
+  '/api/public/stats': typeof ApiPublicStatsRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/api/public/ask': typeof ApiPublicAskRoute
+  '/api/public/documents': typeof ApiPublicDocumentsRoute
+  '/api/public/notices': typeof ApiPublicNoticesRoute
+  '/api/public/stats': typeof ApiPublicStatsRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
   '/api/public/ask': typeof ApiPublicAskRoute
+  '/api/public/documents': typeof ApiPublicDocumentsRoute
+  '/api/public/notices': typeof ApiPublicNoticesRoute
+  '/api/public/stats': typeof ApiPublicStatsRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
-  fullPaths: '/' | '/api/public/ask'
+  fullPaths:
+    | '/'
+    | '/api/public/ask'
+    | '/api/public/documents'
+    | '/api/public/notices'
+    | '/api/public/stats'
   fileRoutesByTo: FileRoutesByTo
-  to: '/' | '/api/public/ask'
-  id: '__root__' | '/' | '/api/public/ask'
+  to:
+    | '/'
+    | '/api/public/ask'
+    | '/api/public/documents'
+    | '/api/public/notices'
+    | '/api/public/stats'
+  id:
+    | '__root__'
+    | '/'
+    | '/api/public/ask'
+    | '/api/public/documents'
+    | '/api/public/notices'
+    | '/api/public/stats'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   ApiPublicAskRoute: typeof ApiPublicAskRoute
+  ApiPublicDocumentsRoute: typeof ApiPublicDocumentsRoute
+  ApiPublicNoticesRoute: typeof ApiPublicNoticesRoute
+  ApiPublicStatsRoute: typeof ApiPublicStatsRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -65,12 +111,36 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiPublicAskRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/public/documents': {
+      id: '/api/public/documents'
+      path: '/api/public/documents'
+      fullPath: '/api/public/documents'
+      preLoaderRoute: typeof ApiPublicDocumentsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/public/notices': {
+      id: '/api/public/notices'
+      path: '/api/public/notices'
+      fullPath: '/api/public/notices'
+      preLoaderRoute: typeof ApiPublicNoticesRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/public/stats': {
+      id: '/api/public/stats'
+      path: '/api/public/stats'
+      fullPath: '/api/public/stats'
+      preLoaderRoute: typeof ApiPublicStatsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
   }
 }
 
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   ApiPublicAskRoute: ApiPublicAskRoute,
+  ApiPublicDocumentsRoute: ApiPublicDocumentsRoute,
+  ApiPublicNoticesRoute: ApiPublicNoticesRoute,
+  ApiPublicStatsRoute: ApiPublicStatsRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

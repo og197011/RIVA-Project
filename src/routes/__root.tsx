@@ -77,14 +77,13 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
     meta: [
       { charSet: "utf-8" },
       { name: "viewport", content: "width=device-width, initial-scale=1" },
-      { title: "Lovable App" },
-      { name: "description", content: "Lovable Generated Project" },
-      { name: "author", content: "Lovable" },
-      { property: "og:title", content: "Lovable App" },
-      { property: "og:description", content: "Lovable Generated Project" },
+      { title: "RIVA — RVRJC Intelligent Virtual Assistant" },
+      { name: "description", content: "Official-source institutional AI assistant and searchable document repository for R.V.R. & J.C. College of Engineering (Autonomous), Guntur." },
+      { name: "author", content: "RIVA — RVRJC Intelligent Virtual Assistant" },
+      { property: "og:title", content: "RIVA — RVRJC Intelligent Virtual Assistant" },
+      { property: "og:description", content: "Regulation-aware academic retrieval, official document library, notices & circulars, and AI assistant for RVRJC." },
       { property: "og:type", content: "website" },
       { name: "twitter:card", content: "summary_large_image" },
-      { name: "twitter:site", content: "@Lovable" },
     ],
     links: [
       {

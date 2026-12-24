@@ -30,3 +30,25 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+# Downloaded raw official institutional document binaries (preserved locally, reproducible via scripts; metadata/KB/reports are committed)
+institutional_knowledge/regulations/
+institutional_knowledge/departments/
+institutional_knowledge/syllabi/
+institutional_knowledge/curriculum/
+institutional_knowledge/academic_calendars/
+institutional_knowledge/examination/
+institutional_knowledge/notices/
+institutional_knowledge/circulars/
+institutional_knowledge/admissions/
+institutional_knowledge/placements/
+institutional_knowledge/faculty/
+institutional_knowledge/facilities/
+institutional_knowledge/forms/
+institutional_knowledge/other_institutional_documents/
+institutional_knowledge/metadata/institutional_kb_v4.json
+
+# Environment secrets
+.env
+.env.*
+!.env.example
