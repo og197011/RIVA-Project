@@ -38,8 +38,7 @@ import { FAQ } from "@/lib/rvrjc-kb";
 import type { RivaStats } from "@/lib/riva-data";
 import type { NoticeItem } from "@/lib/riva-retrieval";
 
-const PREVIEW_LABEL =
-  (import.meta.env["VITE_RIVA_PREVIEW_LABEL"] as string | undefined) ?? "";
+const PREVIEW_LABEL = (import.meta.env["VITE_RIVA_PREVIEW_LABEL"] as string | undefined) ?? "";
 
 export const Route = createFileRoute("/")({
   head: () => ({
@@ -98,19 +97,87 @@ const NAV_TABS: Array<{ id: TabId; label: string; icon: typeof Home }> = [
 ];
 
 const QUICK_ACTIONS = [
-  { icon: BookOpen, title: "R24 CS215 syllabus", desc: "Exact regulation + code + document type retrieval", kind: "ask" as const },
-  { icon: FileSearch, title: "Document Library", desc: "Browse all verified official PDFs & docs", kind: "tab" as const, target: "library" as TabId },
-  { icon: Bell, title: "Notices & Circulars", desc: "Latest exam notifications, calendars & announcements", kind: "tab" as const, target: "notices" as TabId },
-  { icon: Scale, title: "Academic Regulations", desc: "R26 to R12 official booklets & SGPA estimator", kind: "tab" as const, target: "regulations" as TabId },
-  { icon: Calendar, title: "Academic Calendar", desc: "Odd & even semester dates and mid exam schedules", kind: "ask" as const },
-  { icon: GraduationCap, title: "Syllabus Explorer", desc: "Department & regulation-wise syllabus archive", kind: "tab" as const, target: "syllabus" as TabId },
-  { icon: IndianRupee, title: "Fees & Payment Portals", desc: "Official tuition, exam & bus fee gateways", kind: "tab" as const, target: "portal" as TabId },
-  { icon: Users, title: "Admissions Process", desc: "AP EAPCET, Category-B & ECET lateral entry", kind: "tab" as const, target: "admissions" as TabId },
+  {
+    icon: BookOpen,
+    title: "R24 CS215 syllabus",
+    desc: "Exact regulation + code + document type retrieval",
+    kind: "ask" as const,
+  },
+  {
+    icon: Scale,
+    title: "Regulations & Calculators",
+    desc: "SGPA, CGPA, CIE/SEE, Attendance, Credit Plan & R26–R12 PDFs",
+    kind: "tab" as const,
+    target: "regulations" as TabId,
+  },
+  {
+    icon: Calendar,
+    title: "Academic Calendar",
+    desc: "Odd & even semester dates and mid exam schedules",
+    kind: "ask" as const,
+  },
+  {
+    icon: Bell,
+    title: "Exam Timetables & Notices",
+    desc: "Latest exam notifications, timetables & announcements",
+    kind: "tab" as const,
+    target: "notices" as TabId,
+  },
+  {
+    icon: IndianRupee,
+    title: "Fees & Payment Portals",
+    desc: "Official tuition, exam & bus fee gateways",
+    kind: "tab" as const,
+    target: "portal" as TabId,
+  },
+  {
+    icon: GraduationCap,
+    title: "Syllabus Explorer",
+    desc: "Department & regulation-wise syllabus archive",
+    kind: "tab" as const,
+    target: "syllabus" as TabId,
+  },
+  {
+    icon: FileSearch,
+    title: "Document Library",
+    desc: "Browse all verified official PDFs & docs",
+    kind: "tab" as const,
+    target: "library" as TabId,
+  },
+  {
+    icon: Bot,
+    title: "Ask RIVA Assistant",
+    desc: "Multi-turn grounded academic & campus Q&A",
+    kind: "tab" as const,
+    target: "assistant" as TabId,
+  },
+];
+
+const VERIFIED_STUDENT_SHORTCUTS = [
+  {
+    label: "SGPA / CGPA / Attendance Calculators",
+    kind: "tab" as const,
+    target: "regulations" as TabId,
+  },
+  { label: "2026-27 Academic Calendar", kind: "ask" as const, prompt: "Academic Calendar 2026-27" },
+  {
+    label: "Latest Exam Timetables",
+    kind: "ask" as const,
+    prompt: "Latest examination timetables",
+  },
+  { label: "Fee Structure & Portals", kind: "tab" as const, target: "portal" as TabId },
+  {
+    label: "Autonomous Results Portal",
+    kind: "url" as const,
+    url: "https://rvrjcce.ac.in/examcell/results/",
+  },
+  { label: "Ask RIVA", kind: "tab" as const, target: "assistant" as TabId },
 ];
 
 function parseHashRoute(): TabId {
   if (typeof window === "undefined") return "home";
   const h = window.location.hash.replace(/^#\/?/, "").toLowerCase();
+  if (h === "calculators") return "regulations";
   const valid = NAV_TABS.map((t) => t.id).concat(["apply"]);
   return valid.includes(h as TabId) ? (h as TabId) : "home";
 }
@@ -166,9 +233,20 @@ function RivaApp() {
   return (
     <div className="min-h-screen bg-[#f6f8fb] text-slate-900">
       <div className="mx-auto min-h-screen max-w-[1120px] bg-white shadow-xs">
+        {/* Preview Environment Banner (only rendered when VITE_RIVA_PREVIEW_LABEL is set) */}
+        {PREVIEW_LABEL && (
+          <div
+            data-testid="preview-banner"
+            className="bg-[#e2761b] px-4 py-1 text-center text-[11px] font-extrabold tracking-wide text-white"
+          >
+            {PREVIEW_LABEL}
+          </div>
+        )}
+
         {/* Top Institutional Identity Bar */}
         <div className="bg-[#0d2a5c] px-4 py-1.5 text-center text-[11px] font-medium text-white/90">
-          RIVA — RVRJC Intelligent Virtual Assistant · Official-Source Institutional Repository (Not replacing rvrjcce.ac.in)
+          RIVA — RVRJC Intelligent Virtual Assistant · Official-Source Institutional Repository (Not
+          replacing rvrjcce.ac.in)
         </div>
 
         {/* Header */}
@@ -190,9 +268,7 @@ function RivaApp() {
               <div className="truncate text-[10.5px] font-extrabold tracking-wide text-[#0d2a5c]">
                 COLLEGE OF ENGINEERING
               </div>
-              <div className="text-[9.5px] font-bold text-[#e2761b]">
-                (AUTONOMOUS) · RIVA
-              </div>
+              <div className="text-[9.5px] font-bold text-[#e2761b]">(AUTONOMOUS) · RIVA</div>
             </div>
           </button>
 
@@ -315,6 +391,40 @@ function RivaApp() {
                 </div>
               </div>
 
+              {/* Verified Student Shortcuts */}
+              <section className="rounded-2xl border border-[#c9d6ea] bg-[#f4f8ff] p-3.5">
+                <div className="mb-2 text-[11px] font-extrabold uppercase tracking-wide text-[#0d2a5c]">
+                  Verified Student Shortcuts
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {VERIFIED_STUDENT_SHORTCUTS.map((sc) =>
+                    sc.kind === "url" ? (
+                      <a
+                        key={sc.label}
+                        href={sc.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 rounded-full border border-[#c9d6ea] bg-white px-3 py-1.5 text-xs font-bold text-[#0d2a5c] transition hover:bg-[#e8f0fb]"
+                      >
+                        {sc.label}
+                        <ExternalLink className="h-3 w-3" />
+                      </a>
+                    ) : (
+                      <button
+                        key={sc.label}
+                        type="button"
+                        onClick={() =>
+                          sc.kind === "tab" ? navigate(sc.target) : askRiva(sc.prompt)
+                        }
+                        className="rounded-full border border-[#c9d6ea] bg-white px-3 py-1.5 text-xs font-bold text-[#0d2a5c] transition hover:bg-[#e8f0fb]"
+                      >
+                        {sc.label}
+                      </button>
+                    ),
+                  )}
+                </div>
+              </section>
+
               {/* Quick Actions */}
               <section>
                 <div className="mb-3 flex items-center justify-between">
@@ -423,7 +533,9 @@ function RivaApp() {
           {tab === "assistant" && (
             <div className="space-y-3">
               <div>
-                <h2 className="text-xl font-extrabold text-[#0d2a5c]">RIVA AI Academic Assistant</h2>
+                <h2 className="text-xl font-extrabold text-[#0d2a5c]">
+                  RIVA AI Academic Assistant
+                </h2>
                 <p className="mt-1 text-sm text-slate-600">
                   Strictly grounded retrieval using{" "}
                   <strong>Regulation + Subject Code + Document Type</strong>. Supports multi-turn
@@ -441,9 +553,7 @@ function RivaApp() {
             </div>
           )}
 
-          {tab === "library" && (
-            <DocumentLibrary onPreviewUrl={openPreview} onAskAbout={askRiva} />
-          )}
+          {tab === "library" && <DocumentLibrary onPreviewUrl={openPreview} onAskAbout={askRiva} />}
           {tab === "syllabus" && (
             <SyllabusExplorer onPreviewUrl={openPreview} onAskAbout={askRiva} />
           )}

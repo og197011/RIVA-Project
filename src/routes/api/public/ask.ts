@@ -1,12 +1,4 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { KB, type KbChunk } from "@/lib/rvrjc-kb";
-import {
-  contextFromHistory,
-  contextTitle,
-  mergeContext,
-  parseContext,
-  type StudentContext,
-} from "@/lib/rvrjc-intent";
 import {
   getAcademicCalendars,
   getCatalogue,
@@ -17,12 +9,19 @@ import {
   getRetrievalIndex,
   getSemesterCatalogue,
   getSemesterCoursesByCode,
+  getSemesterCoursesByKey,
   getSemesterCoursesByRegCode,
   getStats,
   getStructuredSyllabi,
   getStructuredSyllabiByRegCode,
+  type AcademicCalendarRow,
+  type SemesterCourseEntry,
 } from "@/lib/riva-data";
-import { parseStructuredIntent } from "@/lib/riva-intent-v4";
+import {
+  parseStructuredIntent,
+  type HighLevelIntent,
+  type ParsedIntent,
+} from "@/lib/riva-intent-v4";
 import {
   answerAcademicCalendar,
   answerCatalogueStats,
@@ -30,11 +29,57 @@ import {
   answerIndividualSubject,
   answerMiniAcademicQuestion,
   answerNavigationHelp,
+  answerPluralEntityFollowup,
   answerRegulationClause,
   answerSemesterCatalogue,
+  buildProvenanceFromAnswer,
+  buildResultEntitiesFromAnswer,
   detectSemesterBranch,
   tryAnswerSpecificFee,
 } from "@/lib/riva-answerers";
+import {
+  buildSignedEnvelope,
+  commitTurnToState,
+  createEmptyConversationState,
+  nextUnitAfter,
+  parseSemesterResultEntitiesFromAnswer,
+  resolveTurnContext,
+  verifyOrRecoverState,
+  type ActiveContext,
+  type ConversationState,
+  type PendingClarification,
+  type ResultEntity,
+  type SignedContextEnvelope,
+  type TurnResolution,
+} from "@/lib/riva-context";
+import {
+  answerCrossDocumentQuery,
+  buildKbProvenance,
+  detectSourceConflicts,
+  enrichRegulationBooklet,
+  resolveCatalogueConflict,
+  type SourceConflict,
+  type SourceProvenance,
+} from "@/lib/riva-knowledge";
+import { runControlledAiSynthesis, type AiProviderId, type GroundedEvidence } from "@/lib/riva-ai";
+import {
+  CALC_DISCLAIMER,
+  REGULATION_SPECS,
+  calculateAttendance,
+  calculateCgpa,
+  calculateCie,
+  calculateCreditProgress,
+  calculateSeeTargets,
+  calculateSgpa,
+  convertCgpaToPercentage,
+  type CalcRegulationId,
+  type CalcResult,
+} from "@/lib/riva-calculators";
+import {
+  splitCompoundQuestion,
+  verifyResponseQuality,
+  type AskQualityChecks,
+} from "@/lib/riva-quality";
 import {
   detectBranch,
   extractAllRegulations,
@@ -42,6 +87,7 @@ import {
   normalizeRegulation,
   normalizeSubjectCode,
   runStrictAcademicRetrieval,
+  type StrictRetrievalResult,
   type TurnMsg,
 } from "@/lib/riva-retrieval";
 import {
@@ -52,35 +98,112 @@ import {
   sanitizeInput,
   securityHeaders,
 } from "@/lib/riva-security";
+import { KB, type KbChunk } from "@/lib/rvrjc-kb";
+
+export type { AskQualityChecks } from "@/lib/riva-quality";
+
+export type AskRequestBody = {
+  question?: string;
+  query?: string;
+  message?: string;
+  history?: Array<{ role: "user" | "assistant"; text: string }>;
+  contextEnvelope?: SignedContextEnvelope;
+  reset?: boolean;
+};
+
+export type AskAiMeta = {
+  usedAi: boolean;
+  provider: AiProviderId;
+  fallbackReason?: string | undefined;
+};
+
+export type AskResponseBody = StrictRetrievalResult & {
+  contextEnvelope?: SignedContextEnvelope | undefined;
+  activeContext?: ActiveContext | undefined;
+  provenance?: SourceProvenance[] | undefined;
+  conflicts?: SourceConflict[] | undefined;
+  followUpSuggestions?: string[] | undefined;
+  qualityChecks?: AskQualityChecks | undefined;
+  aiMeta?: AskAiMeta | undefined;
+};
 
 /**
- * POST /api/public/ask (RIVA v4.1 — Root-Cause Hardened)
+ * POST /api/public/ask (RIVA v4.4 — Final Repair.4)
  *
- * Layered, deterministic-first institutional AI pipeline (zero LLM API key required):
- *  1. Rate limiting, strict input validation (rejects >600 chars BEFORE truncation), prompt-injection guard.
- *  2. Small-talk handler.
- *  3. Structured NLU Intent Parser (`parseStructuredIntent`) — clean seam for a future optional LLM NLU layer.
- *  4. Dedicated routes for:
- *     - out_of_domain (safe abstention)
- *     - catalogue_stats (live stats.json counts without demanding academic identifiers)
- *     - navigation_help (Syllabus Explorer, Document Library, Results Portal, Fee Structure, etc.)
- *     - academic_calendar_query (exact Odd/Even, UG/PG, year row from official 2026-27/2025-26 tables)
- *     - exam_timetable_query (strictly separated from academic calendars, flags future Exam End Dates)
- *     - regulation_qa (verbatim clause retrieval across 17 official regulation booklets / 904 clauses)
- *     - course_lookup / course_content_query / comparison (standalone + combined R20/R18/R16/R12 books,
- *       full unit headings & Unit I–VI topics, multi-turn active-document context, strict non-substitution)
- *     - notice_query (official notices & circulars separated from calendars)
- *  5. Specific fee extraction + improved Institutional KB matching (fixed denominator for long natural questions).
- *  6. Strict-threshold non-syllabus institutional document excerpt fallback (prevents irrelevant hijacks).
- *  7. Honest grounded abstention.
+ * Layered, deterministic-first institutional assistant pipeline:
+ *  1. Dual-layer rate limiting (with self-healed `sessionId`), 32 KB streaming body limit,
+ *     600-char query validation, and prompt-injection blocking.
+ *  2. Structured Conversation Context Engine (`riva-context.ts`): HMAC-signed 8 KB envelopes,
+ *     stateless `history` fallback, reset handling, ordinals, singular/plural pronouns,
+ *     corrections, topic switching, and transparent mini QA.
+ *  3. Unified Institutional Knowledge & Source Provenance (`riva-knowledge.ts` + `riva-answerers.ts`):
+ *     strict 5-tuple identity, 17-booklet clause page refs + `9.25` rejoining, conflict &
+ *     missing-field transparency, and lazy dataset loading (`retrieval_index.json` skipped on fast paths).
+ *  4. Controlled AI Layer (`riva-ai.ts`): default `"none"` deterministic fallback + post-generation
+ *     grounding verification.
+ *  5. Regulation-aware Student Calculators (`riva-calculators.ts`) + Quality Engine &
+ *     Compound Multi-Part Question Splitter (`riva-quality.ts`).
  */
 
 const STOP = new Set([
-  "the", "a", "an", "is", "are", "was", "of", "for", "to", "in", "on", "at", "and", "or",
-  "do", "does", "did", "how", "what", "when", "where", "which", "who", "why", "i", "my",
-  "me", "can", "could", "should", "would", "please", "tell", "about", "there", "this",
-  "that", "it", "be", "you", "your", "get", "find", "any", "much", "many", "bro", "sir",
-  "pls", "plz", "give", "show", "need", "want", "know", "does", "list", "official", "college",
+  "the",
+  "a",
+  "an",
+  "is",
+  "are",
+  "was",
+  "of",
+  "for",
+  "to",
+  "in",
+  "on",
+  "at",
+  "and",
+  "or",
+  "do",
+  "does",
+  "did",
+  "how",
+  "what",
+  "when",
+  "where",
+  "which",
+  "who",
+  "why",
+  "i",
+  "my",
+  "me",
+  "can",
+  "could",
+  "should",
+  "would",
+  "please",
+  "tell",
+  "about",
+  "there",
+  "this",
+  "that",
+  "it",
+  "be",
+  "you",
+  "your",
+  "get",
+  "find",
+  "any",
+  "much",
+  "many",
+  "bro",
+  "sir",
+  "pls",
+  "plz",
+  "give",
+  "show",
+  "need",
+  "want",
+  "know",
+  "list",
+  "official",
+  "college",
 ]);
 
 function tokens(s: string): string[] {
@@ -106,16 +229,16 @@ function scoreKbChunk(question: string, chunk: KbChunk): number {
   }
   if (q.includes(chunk.topic.toLowerCase())) rawScore += 2.2;
 
-  // Normalize without over-penalizing natural-language sentences
   const denom = Math.min(6, Math.max(2.5, qTokens.length * 0.65));
   return rawScore / denom;
 }
 
-function contextBoost(chunk: KbChunk, ctx: StudentContext): number {
+function contextBoostFromActive(chunk: KbChunk, ctx: ActiveContext): number {
+  if (ctx.domain === "none") return 0;
   let b = 0;
   const text = `${chunk.answer} ${chunk.topic}`.toLowerCase();
   if (ctx.regulation && text.includes(ctx.regulation.toLowerCase())) b += 0.08;
-  if (ctx.program && text.includes(ctx.program.toLowerCase())) b += 0.05;
+  if (ctx.programme && text.includes(ctx.programme.toLowerCase())) b += 0.05;
   return b;
 }
 
@@ -126,15 +249,20 @@ function smallTalk(question: string): string | null {
     .replace(/\s+/g, " ")
     .trim();
 
-  if (/^(hi|hello|hey|namaste|hii|good morning|good evening|good afternoon)(\s+riva|\s+there|\s+bot)?$/.test(q)) {
+  if (
+    /^(hi|hello|hey|namaste|hii|good morning|good evening|good afternoon)(\s+riva|\s+there|\s+bot)?$/.test(
+      q,
+    )
+  ) {
     return (
       "Namaste! I'm RIVA — the RVRJC Intelligent Virtual Assistant.\n\n" +
       "I can help with:\n" +
-      "• Exact syllabus & lab PDFs — e.g. \"R24 CS215 syllabus\" or \"R20 CS215 syllabus\"\n" +
-      "• Syllabus unit headings & topics — e.g. \"What are the Unit I topics in R24 CS215?\"\n" +
-      "• Regulation rules & clauses — e.g. \"Under R24 B.Tech, what is the minimum attendance and medical condonation?\"\n" +
+      '• Exact syllabus & lab PDFs — e.g. "R24 CS215 syllabus" or "R20 CS215 syllabus"\n' +
+      '• Syllabus unit headings & topics — e.g. "What are the Unit I topics in R24 CS215?"\n' +
+      '• Regulation rules & clauses — e.g. "Under R24 B.Tech, what is the minimum attendance and medical condonation?"\n' +
       "• Academic calendars (Odd & Even) and Examination Time Tables\n" +
-      "• Repository statistics — e.g. \"How many PDFs are available in RIVA?\"\n" +
+      "• Regulation-aware calculators (SGPA, CGPA, %, CIE, Attendance)\n" +
+      '• Repository statistics — e.g. "How many PDFs are available in RIVA?"\n' +
       "• Admissions, 2026-27 fees, results portal, hostel, library, placements, and campus directions"
     );
   }
@@ -154,266 +282,6 @@ function smallTalk(question: string): string | null {
   return null;
 }
 
-type ListedSemCourse = {
-  code: string;
-  title: string;
-  section: "theory" | "lab";
-};
-
-type ActiveDocState = {
-  reg: string;
-  code: string;
-  dept: string;
-  prog: string;
-  lastUnit: string;
-  explainedUnits: string[];
-  semReg: string;
-  semDept: string;
-  semProg: string;
-  semNumber: number | undefined;
-  semScope: "both" | "labs" | "theory_only";
-  semListedCourses: ListedSemCourse[];
-  pendingCode: string;
-  activeKind: "semester" | "syllabus" | "regulation" | "calendar" | "pending_reg" | "pending_sem" | "other" | "";
-};
-
-const UNIT_ORDER = ["UNIT I", "UNIT II", "UNIT III", "UNIT IV", "UNIT V", "UNIT VI"];
-
-const MINI_QA_PREFIX_RE =
-  /^(?:-\s*L\s*[—–-]\s*Lecture|SEC\s*[—–-]\s*Skill Enhancement|MC\s*[—–-]\s*Mandatory Course|Credits measure|A credit hour|A theory subject|A practical \(laboratory\) subject|A lecture period|A tutorial period|A practical period|(?:BS|ES|HS|PC|PE|OE|PR|SC)\s*(?:\/\s*[A-Z]+)?\s*[—–-]|MOOCs\s*[—–-]|\d+\/\d+\/\d+ means \d+ lecture)/i;
-
-const UNRELATED_ASSISTANT_RE =
-  /^(?:Namaste! I'm RIVA|Happy to help!|Bye!|I'm RIVA \(RVRJC|I couldn't find verified official RVRJC information matching that request|I can only answer using verified official RVRJC|📊 RIVA|📊 Available Official|📊 Official |🗓️ Official Examination|📢 Official Examination|Official (?:2026-27|BBA|M\.Tech|MBA|MCA) (?:Proposed )?(?:Category-B )?Tuition Fee|The official 2026-27 fee structure|Official autonomous semester examination results|Use the \*\*(?:Syllabus|Library|Notices|Regulations|Coverage)|Open the \*\*(?:Campus Map|Admissions)|Official placement drives|🏠)/i;
-
-function parseSemesterHeaderFromTurn(text: string): {
-  reg: string;
-  prog: string;
-  dept: string;
-  sem: number;
-  scope: "both" | "labs" | "theory_only";
-  courses: ListedSemCourse[];
-} | null {
-  const lines = text.split("\n");
-  const firstLine = (lines[0] ?? "").trim();
-  const hm = firstLine.match(/^(R\d{2})\s+[—–-]\s+(?:(M\.Tech|BBA|MBA|MCA)\s+)?([A-Z]+)\s+[—–-]\s+Semester\s+([1-8])$/i);
-  if (!hm?.[1] || !hm[3] || !hm[4]) return null;
-  const reg = hm[1].toUpperCase();
-  const progRaw = (hm[2] ?? "").toUpperCase();
-  const prog = progRaw === "M.TECH" ? "MTECH" : progRaw;
-  const dept = hm[3].toUpperCase();
-  const sem = Number(hm[4]);
-  let hasTheory = false;
-  let hasLab = false;
-  let curSec: "theory" | "lab" = "theory";
-  const courses: ListedSemCourse[] = [];
-  for (let i = 1; i < lines.length; i++) {
-    const ln = (lines[i] ?? "").trim();
-    if (ln === "Theory Subjects") {
-      hasTheory = true;
-      curSec = "theory";
-      continue;
-    }
-    if (ln === "Laboratories") {
-      hasLab = true;
-      curSec = "lab";
-      continue;
-    }
-    if (ln.startsWith("|")) {
-      const cells = ln.slice(1, -1).split("|").map((c) => c.trim());
-      if (cells.length >= 2 && cells[0] && cells[1] && !/^code$/i.test(cells[0]) && !/^[-:]+$/.test(cells[0])) {
-        courses.push({ code: cells[0].toUpperCase(), title: cells[1], section: curSec });
-      }
-      continue;
-    }
-    const bm = ln.match(/^-\s*([A-Z0-9/]+)\s+[—–-]\s+(.+)$/);
-    if (bm?.[1] && bm[2]) {
-      courses.push({ code: bm[1].toUpperCase(), title: bm[2].trim(), section: curSec });
-    }
-  }
-  const scope = hasTheory && hasLab ? "both" : hasLab ? "labs" : "theory_only";
-  return { reg, prog, dept, sem, scope, courses };
-}
-
-function emptyActiveState(): ActiveDocState {
-  return {
-    reg: "",
-    code: "",
-    dept: "",
-    prog: "",
-    lastUnit: "",
-    explainedUnits: [],
-    semReg: "",
-    semDept: "",
-    semProg: "",
-    semNumber: undefined,
-    semScope: "both",
-    semListedCourses: [],
-    pendingCode: "",
-    activeKind: "",
-  };
-}
-
-function nextUnitAfter(unitLabel: string, availableUnits: string[]): string | undefined {
-  const pool = availableUnits.length > 0 ? availableUnits : UNIT_ORDER;
-  if (!unitLabel) return pool[0];
-  const idx = pool.findIndex((u) => u.toUpperCase() === unitLabel.toUpperCase());
-  if (idx >= 0 && idx + 1 < pool.length) return pool[idx + 1];
-  return undefined;
-}
-
-function recoverActiveDocFromHistory(history: TurnMsg[]): ActiveDocState {
-  const state = emptyActiveState();
-
-  // Walk backward from the most recent assistant message so context switches & unrelated topics break stale state!
-  for (let i = history.length - 1; i >= 0; i--) {
-    const turn = history[i];
-    if (!turn || turn.role !== "assistant") continue;
-    const text = turn.text.trim();
-
-    // 0) Mini academic definitions (L/T/P, SEC, MC, etc.) are transparent — do NOT wipe active context!
-    if (MINI_QA_PREFIX_RE.test(text)) continue;
-
-    // 1) Semester catalogue turn
-    const semParsed = parseSemesterHeaderFromTurn(text);
-    if (semParsed) {
-      state.activeKind = "semester";
-      state.semReg = semParsed.reg;
-      state.semProg = semParsed.prog;
-      state.semDept = semParsed.dept;
-      state.semNumber = semParsed.sem;
-      state.semScope = semParsed.scope;
-      state.semListedCourses = semParsed.courses;
-      return state;
-    }
-
-    // 2) Delivered individual subject / syllabus turn
-    const idMatch = text.match(/Identifiers:\s*(R\d{2})\s*·\s*([A-Z]+)\s*·\s*([A-Z0-9/]+)\b/);
-    if (idMatch?.[1] && idMatch[2] && idMatch[3]) {
-      state.reg = idMatch[1].toUpperCase();
-      state.dept = idMatch[2].toUpperCase();
-      state.code = idMatch[3].toUpperCase();
-      state.activeKind = "syllabus";
-      break;
-    }
-
-    // 3) Delivered regulation booklet turn
-    const regOnlyMatch = text.match(/Identifiers:\s*(R\d{2})\s*·\s*(BTECH|BBA|MTECH|MCA|MBA)\s*·\s*Regulation/i);
-    if (regOnlyMatch?.[1]) {
-      state.reg = regOnlyMatch[1].toUpperCase();
-      state.prog = (regOnlyMatch[2] || "").toUpperCase();
-      state.activeKind = "regulation";
-      return state;
-    }
-
-    // 4) Delivered academic calendar turn
-    const calMatch = text.match(/Official Academic Calendar\s+(20\d{2}-\d{2}):\s*(R\d{2})\s+([A-Za-z]+)\s+((?:I|II|III|IV)\s+Year)\s*\((Odd|Even)/i);
-    if (calMatch?.[2]) {
-      state.reg = calMatch[2].toUpperCase();
-      state.activeKind = "calendar";
-      return state;
-    }
-
-    // 5) Pending clarification for missing regulation on a specific subject code
-    const pendReg = text.match(/^Which regulation do you need for ([A-Z0-9/]+)\?/i);
-    if (pendReg?.[1]) {
-      state.pendingCode = pendReg[1].toUpperCase();
-      state.activeKind = "pending_reg";
-      return state;
-    }
-
-    // 6) Pending clarification for missing parameter(s) on a semester catalogue query
-    if (/^Please specify the (?:regulation|department|semester)/i.test(text)) {
-      const prevUser = history[i - 1];
-      if (prevUser?.role === "user") {
-        const up = parseStructuredIntent(prevUser.text);
-        state.semReg = normalizeRegulation(prevUser.text);
-        state.semDept = detectSemesterBranch(prevUser.text).branch;
-        state.semNumber = up.semesterNumber;
-        state.semProg = detectProgramme(prevUser.text);
-        state.activeKind = "pending_sem";
-        return state;
-      }
-    }
-
-    // 7) Honest unavailability for a semester query keeps semester context? Wait:
-    //    e.g. R24 CSE 4th sem -> "What about R20?" (unavailable) -> "What about R24 again?"
-    //    Check if assistant explicitly answered "Verified R20 CSE Semester 4 catalogue information is currently unavailable."
-    const unavailSem = text.match(/^Verified\s+(R\d{2})\s+(?:(M\.Tech)\s+)?([A-Z]+)\s+Semester\s+([1-8])\s+catalogue information is currently unavailable/i);
-    if (unavailSem?.[1] && unavailSem[3] && unavailSem[4]) {
-      state.activeKind = "semester";
-      state.semReg = unavailSem[1].toUpperCase();
-      state.semProg = unavailSem[2] ? "MTECH" : "";
-      state.semDept = unavailSem[3].toUpperCase();
-      state.semNumber = Number(unavailSem[4]);
-      state.semScope = "both";
-      return state;
-    }
-
-    // 8) Explicit unrelated institutional topic -> break stale academic inheritance!
-    if (UNRELATED_ASSISTANT_RE.test(text) || /KB-|Official (?:Admission|Hostel|Transport|Facilities|Campus)/i.test(text)) {
-      state.activeKind = "other";
-      return state;
-    }
-    // Check known KB answer openings (hostel, bus, admissions, placements, campus)
-    if (/\b(hostel|bus routes?|convener quota|ap eapcet|ecet|chowdavaram|campus map|tuition fee|placement)\b/i.test(text) && !/\bsyllabus\b/i.test(text)) {
-      state.activeKind = "other";
-      return state;
-    }
-  }
-
-  // Fallback: only if NO substantive assistant turn existed, inspect user turns for explicit reg + single code
-  if (!state.activeKind) {
-    for (let i = history.length - 1; i >= 0; i--) {
-      const turn = history[i];
-      if (!turn || turn.role !== "user") continue;
-      const r = normalizeRegulation(turn.text);
-      const cs = extractSubjectCodes(turn.text);
-      if (r && cs.length === 1 && cs[0]) {
-        state.reg = r;
-        state.code = cs[0].raw;
-        state.activeKind = "syllabus";
-        break;
-      }
-    }
-  }
-  if (!state.reg || !state.code) return state;
-
-  // Track which units of THIS exact active document were already explained
-  const explainedSet = new Set<string>();
-  for (let i = history.length - 1; i >= 0; i--) {
-    const turn = history[i];
-    if (!turn || turn.role !== "assistant") continue;
-    const idMatch = turn.text.match(/Identifiers:\s*(R\d{2})\s*·[^·\n]+·\s*([A-Z0-9/]+)\b/);
-    if (!idMatch?.[1] || !idMatch?.[2]) continue;
-    if (idMatch[1].toUpperCase() !== state.reg || idMatch[2].toUpperCase() !== state.code) continue;
-    const unitHdr = turn.text.match(/\b(UNIT\s+(?:IV|III|II|I|V|VI))\s+[—–-]\s+/i);
-    if (unitHdr?.[1]) {
-      const u = unitHdr[1].toUpperCase().replace(/\s+/g, " ");
-      if (!state.lastUnit) state.lastUnit = u;
-      explainedSet.add(u);
-    }
-  }
-  state.explainedUnits = UNIT_ORDER.filter((u) => explainedSet.has(u));
-  return state;
-}
-
-function filterNegatedTokens(question: string, regs: string[], codes: Array<{ key: string; raw: string }>) {
-  const ql = question.toLowerCase();
-  // Remove explicitly negated regulations ("not R24", "not an R20 version", "never R24")
-  const filteredRegs = regs.filter(
-    (r) => !new RegExp(`\\b(?:not|never|don'?t\\s+(?:want|give|use)|avoid|except)\\s+(?:an?\\s+|the\\s+)?${r.toLowerCase()}\\b`, "i").test(ql),
-  );
-  // If user explicitly self-corrected ("actually only R20", "wait, actually R20"), honor the corrected reg!
-  const corrRegM = ql.match(/\b(?:actually(?:\s+only)?|wait[,\s]+(?:actually(?:\s+only)?)?|instead)\s+(r\s*-?\s*\d{2})\b/i);
-  const finalRegs = corrRegM?.[1] ? [normalizeRegulation(corrRegM[1])] : (filteredRegs.length > 0 ? filteredRegs : regs);
-
-  // Remove explicitly negated subject codes ("do not substitute CS111", "not CS216")
-  const finalCodes = codes.filter(
-    (c) => !new RegExp(`\\b(?:do\\s+not\\s+substitute|don'?t\\s+(?:substitute|give|return|use)|never\\s+substitute|not|except)\\s+(?:for\\s+|the\\s+)?${c.raw.toLowerCase()}\\b`, "i").test(ql),
-  );
-  return { finalRegs, finalCodes: finalCodes.length > 0 ? finalCodes : codes };
-}
-
 function detectProgramme(text: string): string {
   const q = text.toLowerCase();
   if (/\bm\.?\s?tech\b/.test(q)) return "MTECH";
@@ -424,16 +292,2135 @@ function detectProgramme(text: string): string {
   return "";
 }
 
+function resolveCalcRegulationId(
+  reg: string,
+  prog: string,
+  query: string,
+): {
+  calcReg: CalcRegulationId;
+  assumed: boolean;
+} {
+  const r = reg.toUpperCase();
+  const p = prog.toUpperCase() || detectProgramme(query);
+  if (r === "R26") return { calcReg: "R26_BTECH", assumed: false };
+  if (r === "R24") return { calcReg: p === "BBA" ? "R24_BBA" : "R24_BTECH", assumed: false };
+  if (r === "R20") return { calcReg: p === "MCA" ? "R20_MCA" : "R20_BTECH", assumed: false };
+  if (r === "R18") return { calcReg: "R18_BTECH", assumed: false };
+  if (r === "R16") return { calcReg: "R16_BTECH", assumed: false };
+  if (r === "R12") return { calcReg: "R12_BTECH", assumed: false };
+  if (r === "R25") return { calcReg: "R25_PG", assumed: false };
+  if (r === "R21") return { calcReg: "R21_PG", assumed: false };
+  if (r === "R17") return { calcReg: "R17_PG", assumed: false };
+  return { calcReg: p === "BBA" ? "R24_BBA" : "R24_BTECH", assumed: true };
+}
+
+function formatCalcResultAnswer<T>(
+  heading: string,
+  res: CalcResult<T>,
+  summaryLines: string[],
+  assumedNote?: string,
+): string {
+  const lines: string[] = [
+    `🧮 ${heading} (${REGULATION_SPECS[res.regulation].label})`,
+    ...(assumedNote ? [`Note: ${assumedNote}`] : []),
+    "",
+    ...summaryLines,
+    "",
+    "Calculation Steps:",
+    ...res.steps.map((s) => `• ${s.label}: ${s.formula} = ${s.result}`),
+  ];
+  if (res.warnings.length > 0) {
+    lines.push("", "Important Notes / Warnings:");
+    for (const w of res.warnings) lines.push(`• ${w}`);
+  }
+  if (res.clauseCitations.length > 0) {
+    lines.push("", `Official Regulation Reference: ${res.clauseCitations.join("; ")}`);
+  }
+  lines.push("", res.disclaimer);
+  return lines.join("\n");
+}
+
+function answerConversationalCalculator(
+  question: string,
+  parsed: ParsedIntent,
+  reg: string,
+  prog: string,
+): DispatchOutcome {
+  const cue = parsed.calculatorCue ?? "sgpa";
+  const { calcReg, assumed } = resolveCalcRegulationId(reg, prog, question);
+  const spec = REGULATION_SPECS[calcReg];
+  const assumedNote = assumed
+    ? `Regulation not specified; using ${spec.label} as default. Specify R26/R24/R20/R18/R16/R12/R25 PG/R21 PG/R20 MCA/R17 PG for exact regulation rules.`
+    : undefined;
+  const ql = question.toLowerCase();
+
+  // 1) CGPA -> Percentage conversion
+  if (cue === "percentage") {
+    const cgpaM =
+      ql.match(/\bcgpa\s*(?:of|is|=|:)?\s*(\d+(?:\.\d+)?)\b/) ??
+      ql.match(/\b(\d+(?:\.\d+)?)\s*cgpa\b/) ??
+      ql.match(/\bconvert\s+(\d+(?:\.\d+)?)\b/);
+    const cgpaVal = cgpaM?.[1] ? Number.parseFloat(cgpaM[1]) : NaN;
+    if (Number.isFinite(cgpaVal) && cgpaVal >= 0 && cgpaVal <= 10) {
+      const calc = convertCgpaToPercentage(calcReg, cgpaVal);
+      const summary = calc.value.supported
+        ? [
+            `• Input CGPA: ${calc.value.cgpa.toFixed(2)}`,
+            `• Formula: ${calc.value.formulaText}`,
+            `• Equivalent Percentage: ${calc.value.percentage?.toFixed(2)}%`,
+          ]
+        : [
+            `• Input CGPA: ${calc.value.cgpa.toFixed(2)}`,
+            `• Result: Unsupported (${calc.value.formulaText})`,
+          ];
+      return {
+        payload: {
+          schemaVersion: "4.1.0",
+          ok: true,
+          status: "ready",
+          query: question,
+          answer: formatCalcResultAnswer("CGPA to Percentage Estimate", calc, summary, assumedNote),
+          answerFound: true,
+          documentMatched: false,
+          mode: "rvrjc",
+          sourceLabel: "Regulations & Student Calculators",
+          sourceUrl: "https://rvrjcce.ac.in/xacademicregulations.php",
+          ...(assumedNote ? { assumptions: [assumedNote] } : {}),
+          reason: "calculator_cgpa_percentage",
+          confidence: 0.96,
+        },
+        entities: [],
+        provenance: [],
+        conflicts: [],
+        allowAiSynthesis: false,
+      };
+    }
+  }
+
+  // 2) Attendance percentage / shortage / required classes
+  if (cue === "attendance") {
+    const fracM =
+      ql.match(/\b(\d{1,4})\s*(?:out\s+of|\/)\s*(\d{1,4})\b/) ??
+      ql.match(/\battended\s+(\d{1,4})[^0-9]{1,25}conducted\s+(\d{1,4})\b/);
+    if (fracM?.[1] && fracM[2]) {
+      const attended = Number.parseInt(fracM[1], 10);
+      const conducted = Number.parseInt(fracM[2], 10);
+      const pgVariant =
+        prog === "MBA" ? "MBA" : prog === "MCA" ? "MCA" : prog === "MTECH" ? "MTECH" : undefined;
+      const calc = calculateAttendance(
+        calcReg,
+        attended,
+        conducted,
+        pgVariant ? { pgProgramme: pgVariant } : undefined,
+      );
+      const v = calc.value;
+      const statusLabel =
+        v.status === "eligible"
+          ? "Eligible (>=75%)"
+          : v.status === "condonation_zone"
+            ? "Medical Condonation Zone (65%–74.99%)"
+            : v.status === "detention_risk"
+              ? "Detention Risk (<65%)"
+              : "No classes conducted";
+      const summary = [
+        `• Classes: ${v.attended} attended / ${v.conducted} conducted`,
+        `• Estimated Attendance: ${v.percentage.toFixed(2)}% — ${statusLabel}`,
+        ...(v.percentage >= 75
+          ? [
+              `• Safe buffer: ${v.safeBunkableAt75} additional classes can be missed while staying >=75%`,
+            ]
+          : [
+              `• Consecutive classes needed to reach 75%: ${v.classesNeededFor75}`,
+              `• Consecutive classes needed to reach 65% (condonation floor): ${v.classesNeededFor65}`,
+            ]),
+        ...(v.sessionalAttendanceMarks !== null
+          ? [`• Attendance sessional marks slab: ${v.sessionalAttendanceMarks} / 5`]
+          : []),
+      ];
+      return {
+        payload: {
+          schemaVersion: "4.1.0",
+          ok: true,
+          status: "ready",
+          query: question,
+          answer: formatCalcResultAnswer(
+            "Attendance & Shortage Estimate",
+            calc,
+            summary,
+            assumedNote,
+          ),
+          answerFound: true,
+          documentMatched: false,
+          mode: "rvrjc",
+          sourceLabel: "Regulations & Student Calculators",
+          sourceUrl: "https://rvrjcce.ac.in/xacademicregulations.php",
+          ...(assumedNote ? { assumptions: [assumedNote] } : {}),
+          reason: "calculator_attendance",
+          confidence: 0.96,
+        },
+        entities: [],
+        provenance: [],
+        conflicts: [],
+        allowAiSynthesis: false,
+      };
+    }
+  }
+
+  // 3) CIE / Internal Marks calculator
+  if (cue === "cie") {
+    const m1 = ql.match(/\bmid\s*1\s*(?:is|=|:)?\s*(\d+(?:\.\d+)?)\b/);
+    const m2 = ql.match(/\bmid\s*2\s*(?:is|=|:)?\s*(\d+(?:\.\d+)?)\b/);
+    if (m1?.[1] && m2?.[1]) {
+      const assignM = ql.match(/\b(?:quiz(?:zes)?|assignments?)\s*(?:is|=|:)?\s*(\d+(?:\.\d+)?)\b/);
+      const attM = ql.match(/\battendance\s*(?:is|=|:)?\s*(\d+(?:\.\d+)?)\s*%?/);
+      const calc = calculateCie(calcReg, {
+        mid1: Number.parseFloat(m1[1]),
+        mid2: Number.parseFloat(m2[1]),
+        ...(assignM?.[1] ? { assignmentOrQuiz: Number.parseFloat(assignM[1]) } : {}),
+        ...(attM?.[1] ? { attendancePct: Number.parseFloat(attM[1]) } : {}),
+      });
+      const v = calc.value;
+      const summary = [
+        `• Estimated CIE: ${v.cieMarks.toFixed(2)} / ${v.cieMax} (${v.ciePct.toFixed(1)}%)`,
+        `• Mid-Exam Component: ${v.midComponent.toFixed(2)} | Coursework/Quiz: ${v.otherComponent.toFixed(2)} | Attendance: ${v.attendanceComponent.toFixed(2)}`,
+        `• SEE Eligibility Check (>=${spec.minCieEligibilityPct}%): ${v.eligibleForSee ? "Likely Eligible" : "Below 50% threshold"}`,
+      ];
+      return {
+        payload: {
+          schemaVersion: "4.1.0",
+          ok: true,
+          status: "ready",
+          query: question,
+          answer: formatCalcResultAnswer(
+            "Internal Assessment (CIE) Estimate",
+            calc,
+            summary,
+            assumedNote,
+          ),
+          answerFound: true,
+          documentMatched: false,
+          mode: "rvrjc",
+          sourceLabel: "Regulations & Student Calculators",
+          sourceUrl: "https://rvrjcce.ac.in/xacademicregulations.php",
+          ...(assumedNote ? { assumptions: [assumedNote] } : {}),
+          reason: "calculator_cie",
+          confidence: 0.95,
+        },
+        entities: [],
+        provenance: [],
+        conflicts: [],
+        allowAiSynthesis: false,
+      };
+    }
+  }
+
+  // 4) SEE target marks
+  if (cue === "see_target") {
+    const cieM = ql.match(/\b(?:cie|internal)\s*(?:is|of|=|:)?\s*(\d+(?:\.\d+)?)\b/);
+    if (cieM?.[1]) {
+      const isPractical = /\b(lab|practical)\b/.test(ql);
+      const calc = calculateSeeTargets(
+        calcReg,
+        Number.parseFloat(cieM[1]),
+        isPractical ? "practical" : "theory",
+      );
+      const summary = [
+        `• Input CIE: ${calc.value.cieMarks} / ${calc.value.cieMax} (${calc.value.courseType})`,
+        `• Minimum SEE pass marks: ${calc.value.minSeePassMarks} / ${calc.value.seeMax}`,
+        ...calc.value.targets
+          .slice(0, 6)
+          .map(
+            (t) =>
+              `• Target Grade ${t.grade} (${t.points} GP, >=${t.requiredTotalMarks} total): ${t.achievable ? `Need ${t.minSeeNeeded}/${t.seeMax} in SEE` : t.note}`,
+          ),
+      ];
+      return {
+        payload: {
+          schemaVersion: "4.1.0",
+          ok: true,
+          status: "ready",
+          query: question,
+          answer: formatCalcResultAnswer("SEE Target Marks Estimate", calc, summary, assumedNote),
+          answerFound: true,
+          documentMatched: false,
+          mode: "rvrjc",
+          sourceLabel: "Regulations & Student Calculators",
+          sourceUrl: "https://rvrjcce.ac.in/xacademicregulations.php",
+          ...(assumedNote ? { assumptions: [assumedNote] } : {}),
+          reason: "calculator_see_target",
+          confidence: 0.95,
+        },
+        entities: [],
+        provenance: [],
+        conflicts: [],
+        allowAiSynthesis: false,
+      };
+    }
+  }
+
+  // 5) Credit progress
+  if (cue === "credits") {
+    const crM = ql.match(/\b(\d+(?:\.\d+)?)\s*credits?\b/);
+    if (crM?.[1]) {
+      const calc = calculateCreditProgress(calcReg, Number.parseFloat(crM[1]), {
+        lateralEntry: /\blateral\b/.test(ql),
+        honorsOrMinor: /\b(honors|minor)\b/.test(ql),
+      });
+      const v = calc.value;
+      const summary = [
+        `• Completed Credits: ${v.completedCredits} / ${v.targetCredits} (${v.progressPct.toFixed(1)}%)`,
+        `• Remaining Credits: ${v.remainingCredits}`,
+      ];
+      return {
+        payload: {
+          schemaVersion: "4.1.0",
+          ok: true,
+          status: "ready",
+          query: question,
+          answer: formatCalcResultAnswer(
+            "Degree Credit Progress Estimate",
+            calc,
+            summary,
+            assumedNote,
+          ),
+          answerFound: true,
+          documentMatched: false,
+          mode: "rvrjc",
+          sourceLabel: "Regulations & Student Calculators",
+          sourceUrl: "https://rvrjcce.ac.in/xacademicregulations.php",
+          ...(assumedNote ? { assumptions: [assumedNote] } : {}),
+          reason: "calculator_credits",
+          confidence: 0.95,
+        },
+        entities: [],
+        provenance: [],
+        conflicts: [],
+        allowAiSynthesis: false,
+      };
+    }
+  }
+
+  // 6) Multi-semester CGPA / SGPA pairs if explicitly supplied, else transparent formula & interactive calculator guide
+  const pairMatches = Array.from(
+    ql.matchAll(/(\d+(?:\.\d+)?)\s*credits?\s*(?:with|at|@|:|-)?\s*(\d+(?:\.\d+)?)\s*(?:sgpa|gp)/g),
+  );
+  if (cue === "cgpa" && pairMatches.length >= 2) {
+    const semInputs = pairMatches.map((m, i) => ({
+      semester: `Sem ${i + 1}`,
+      credits: Number.parseFloat(m[1]!),
+      sgpa: Number.parseFloat(m[2]!),
+    }));
+    const calc = calculateCgpa(calcReg, semInputs);
+    return {
+      payload: {
+        schemaVersion: "4.1.0",
+        ok: true,
+        status: "ready",
+        query: question,
+        answer: formatCalcResultAnswer(
+          "Cumulative CGPA Estimate",
+          calc,
+          [
+            `• Semesters Included: ${calc.value.semesterCount}`,
+            `• Total Credits: ${calc.value.totalCredits}`,
+            `• Estimated CGPA: ${calc.value.cgpa.toFixed(2)}`,
+          ],
+          assumedNote,
+        ),
+        answerFound: true,
+        documentMatched: false,
+        mode: "rvrjc",
+        sourceLabel: "Regulations & Student Calculators",
+        sourceUrl: "https://rvrjcce.ac.in/xacademicregulations.php",
+        ...(assumedNote ? { assumptions: [assumedNote] } : {}),
+        reason: "calculator_cgpa",
+        confidence: 0.95,
+      },
+      entities: [],
+      provenance: [],
+      conflicts: [],
+      allowAiSynthesis: false,
+    };
+  }
+
+  // Fallback guide using verified regulation rules + sample SGPA step
+  const sampleSgpa = calculateSgpa(calcReg, [
+    { name: "Theory Course", credits: 3, grade: spec.gradeBands[0]?.grade ?? "A+" },
+    { name: "Lab Course", credits: 1.5, grade: spec.gradeBands[1]?.grade ?? "A" },
+  ]);
+  const guideLines = [
+    `🧮 ${spec.label} — Official Calculator Rules & Formulas`,
+    ...(assumedNote ? [`Note: ${assumedNote}`] : []),
+    "",
+    `• CIE / SEE Split: ${spec.cieMax} CIE + ${spec.seeMax} SEE (min SEE pass: ${spec.theorySeePassPct}% theory / ${spec.practicalSeePassPct}% practical; min total pass: ${spec.totalPassPct}%)`,
+    `• SGPA Formula: Σ(Ci × Gi) / Σ(Ci) (0-credit MC courses excluded)`,
+    `• CGPA -> Percentage: ${
+      spec.cgpaConversionKind === "times_9_25"
+        ? "9.25 × CGPA"
+        : spec.cgpaConversionKind === "unsupported_r12"
+          ? "No official conversion formula in R12 booklet"
+          : "(CGPA - 0.50) × 10"
+    }`,
+    `• Attendance Rule: >=${spec.aggregateAttendanceMinPct}% aggregate${spec.perSubjectAttendanceMinPct ? ` + >=${spec.perSubjectAttendanceMinPct}% per subject` : ""}; condonation floor ${spec.condonationFloorPct}%`,
+    `• Degree Credits: ${spec.regularCredits}${spec.lateralCredits ? ` (${spec.lateralCredits} Lateral Entry)` : ""}${spec.honorsMinorExtraCredits ? ` + ${spec.honorsMinorExtraCredits} Honors/Minor` : ""}`,
+    "",
+    `Example Queries You Can Ask Here:`,
+    `• "Convert 8.5 CGPA to percentage under ${spec.id.split("_")[0]}"`,
+    `• "If I attended 42 out of 65 classes under ${spec.id.split("_")[0]}, how many more classes do I need for 75%?"`,
+    `• Or open the **Regulations** tab for interactive SGPA, CGPA, CIE, SEE Target, Attendance, and Credit Plan calculators.`,
+    "",
+    `Official Regulation Citations: ${[spec.citations.grading, spec.citations.cgpaConversion, spec.citations.cie, spec.citations.attendance].join("; ")}`,
+    "",
+    CALC_DISCLAIMER,
+  ];
+  void sampleSgpa;
+  return {
+    payload: {
+      schemaVersion: "4.1.0",
+      ok: true,
+      status: "ready",
+      query: question,
+      answer: guideLines.join("\n"),
+      answerFound: true,
+      documentMatched: false,
+      mode: "rvrjc",
+      sourceLabel: "Regulations & Student Calculators",
+      sourceUrl: "https://rvrjcce.ac.in/xacademicregulations.php",
+      ...(assumedNote ? { assumptions: [assumedNote] } : {}),
+      reason: "calculator_guide",
+      confidence: 0.92,
+    },
+    entities: [],
+    provenance: [],
+    conflicts: [],
+    allowAiSynthesis: false,
+  };
+}
+
+type DispatchOutcome = {
+  payload: Record<string, unknown>;
+  entities: ResultEntity[];
+  provenance: SourceProvenance[];
+  conflicts: SourceConflict[];
+  unitExplained?: string | undefined;
+  clauseCited?: string | undefined;
+  pendingClarification?: PendingClarification | null | undefined;
+  allowAiSynthesis: boolean;
+  aiEvidence?: GroundedEvidence[] | undefined;
+};
+
+function filterMatchingCalendarRows(
+  intent: ParsedIntent,
+  reg: string,
+  calendars: AcademicCalendarRow[],
+): AcademicCalendarRow[] {
+  let rows = calendars.slice();
+  const ay = intent.academicYear ?? "2026-27";
+  const ayMatches = rows.filter((r) => r.academic_year === ay);
+  if (ayMatches.length > 0) rows = ayMatches;
+  if (reg) {
+    const rm = rows.filter((r) => r.regulation === reg);
+    if (rm.length > 0) rows = rm;
+  }
+  if (intent.calendarProgramme) {
+    const pm = rows.filter(
+      (r) => r.programme.toLowerCase() === intent.calendarProgramme!.toLowerCase(),
+    );
+    if (pm.length > 0) rows = pm;
+  }
+  if (intent.studyYear) {
+    const ym = rows.filter(
+      (r) => r.year_of_study.toLowerCase() === intent.studyYear!.toLowerCase(),
+    );
+    if (ym.length > 0) rows = ym;
+  }
+  if (intent.semesterType) {
+    const sm = rows.filter(
+      (r) => r.semester_type.toLowerCase() === intent.semesterType!.toLowerCase(),
+    );
+    if (sm.length > 0) rows = sm;
+  }
+  return rows;
+}
+
+function resolveMatchedSemesterCourses(
+  allEntries: SemesterCourseEntry[],
+  reg: string,
+  branch: string,
+  explicitProg: string,
+  sem: number | undefined,
+): SemesterCourseEntry[] {
+  if (!reg || !branch || sem === undefined) return [];
+  const regEntries = allEntries.filter((e) => e.reg === reg && e.dept === branch);
+  let targetProg = explicitProg;
+  if (!targetProg) {
+    if (branch === "MBA") targetProg = "MBA";
+    else if (branch === "MCA") targetProg = "MCA";
+    else {
+      const progsForCombo = Array.from(new Set(regEntries.map((e) => e.prog)));
+      if (progsForCombo.length === 1 && progsForCombo[0]) targetProg = progsForCombo[0];
+      else if (progsForCombo.includes("BTECH")) targetProg = "BTECH";
+      else targetProg = reg === "R25" ? "MTECH" : "BTECH";
+    }
+  }
+  return regEntries.filter((e) => e.prog === targetProg && e.sem === sem);
+}
+
+async function dispatchSingleTurn(
+  request: Request,
+  question: string,
+  history: TurnMsg[],
+  resolution: TurnResolution,
+): Promise<DispatchOutcome> {
+  const parsed = resolution.nlu;
+  const rawRegs = extractAllRegulations(question);
+  const rawCodes = extractSubjectCodes(question);
+
+  // Early resolution error/clarification returns from M1 Context Engine
+  if (
+    resolution.kind === "source_attribution_no_doc" ||
+    resolution.kind === "ordinal_empty_list" ||
+    resolution.kind === "ordinal_out_of_range" ||
+    resolution.kind === "pronoun_no_antecedent"
+  ) {
+    return {
+      payload: {
+        schemaVersion: "4.1.0",
+        ok: true,
+        status: "clarification_needed",
+        query: question,
+        clarification: resolution.clarificationMessage ?? resolution.errorMessage,
+        answer: resolution.errorMessage ?? resolution.clarificationMessage ?? "",
+        answerFound: false,
+        documentMatched: false,
+        mode: "rvrjc",
+        reason: resolution.errorReason ?? "clarification_needed",
+        confidence: 0,
+      },
+      entities: [],
+      provenance: [],
+      conflicts: [],
+      allowAiSynthesis: false,
+    };
+  }
+
+  // Plural pronoun resolution ("these", "those", "all of them", "their credits", "their PDFs", "their periods")
+  if (
+    resolution.kind === "pronoun_plural_resolved" &&
+    resolution.resolvedEntities &&
+    resolution.resolvedEntities.length > 0
+  ) {
+    const pluralAns = answerPluralEntityFollowup(question, resolution.resolvedEntities);
+    return {
+      payload: {
+        schemaVersion: "4.1.0",
+        ok: true,
+        query: question,
+        mode: "rvrjc",
+        ...pluralAns,
+      },
+      entities: resolution.resolvedEntities,
+      provenance: pluralAns.status === "ready" ? (pluralAns.provenance ?? []) : [],
+      conflicts: pluralAns.status === "ready" ? (pluralAns.conflicts ?? []) : [],
+      allowAiSynthesis: false,
+    };
+  }
+
+  // Check conflicting / dual regulations for ONE explicit subject code
+  const reg = resolution.resolvedRegulation;
+  const codes = resolution.resolvedCodes;
+  const branch = detectBranch(question);
+  const prog = resolution.resolvedProgramme || detectProgramme(question);
+  const explicitSemBranch = detectSemesterBranch(question);
+
+  const nonNegRegs = rawRegs.filter(
+    (r) =>
+      !new RegExp(
+        `\\b(?:not|never|don'?t\\s+(?:want|give|use)|avoid|except)\\s+(?:an?\\s+|the\\s+)?${r.toLowerCase()}\\b`,
+        "i",
+      ).test(question.toLowerCase()),
+  );
+  if (
+    nonNegRegs.length >= 2 &&
+    codes.length === 1 &&
+    parsed.intent !== "navigation_help" &&
+    parsed.intent !== "catalogue_stats"
+  ) {
+    const codeObj = codes[0]!;
+    const isDual = /\b(and\s+also|both|don'?t\s+mix|side\s+by\s+side)\b/i.test(question);
+    if (isDual) {
+      const [catDual, stdDual, combDual] = await Promise.all([
+        getCatalogue(request),
+        getStructuredSyllabi(request),
+        getCombinedSubjects(request),
+      ]);
+      const lines = [
+        `📚 Separate Official Entries for ${codeObj.raw} (never mixed across regulations):`,
+        "",
+      ];
+      for (const r of nonNegRegs) {
+        const sHit = stdDual.find(
+          (s) => s.reg === r && normalizeSubjectCode(s.code) === codeObj.key,
+        );
+        const cHit = combDual.find(
+          (c) => c.reg === r && normalizeSubjectCode(c.code) === codeObj.key,
+        );
+        if (sHit)
+          lines.push(`• ${r} (standalone PDF): ${sHit.title} — ${safeExternalUrl(sHit.url)}`);
+        else if (cHit)
+          lines.push(
+            `• ${r} (combined booklet): ${cHit.code} — ${cHit.title} (${cHit.bookTitle}) — ${safeExternalUrl(cHit.url)}`,
+          );
+        else {
+          const anyAvail = catDual.find(
+            (c) =>
+              c.avail === "available" &&
+              c.reg === r &&
+              normalizeSubjectCode(c.code) === codeObj.key,
+          );
+          lines.push(
+            anyAvail
+              ? `• ${r}: ${anyAvail.title} — ${safeExternalUrl(anyAvail.url)}`
+              : `• ${r}: Not found in repository.`,
+          );
+        }
+      }
+      return {
+        payload: {
+          schemaVersion: "4.1.0",
+          ok: true,
+          status: "clarification_needed",
+          query: question,
+          answer: lines.join("\n"),
+          clarification: `Listed separately by regulation (${nonNegRegs.join(", ")}). Ask for one regulation at a time for full PDF preview and unit details.`,
+          answerFound: true,
+          documentMatched: false,
+          mode: "rvrjc",
+          reason: "dual_regulation_listed_separately",
+          confidence: 0.9,
+        },
+        entities: [],
+        provenance: [],
+        conflicts: [],
+        allowAiSynthesis: false,
+      };
+    }
+    return {
+      payload: {
+        schemaVersion: "4.1.0",
+        ok: true,
+        status: "clarification_needed",
+        query: question,
+        clarification: `Your request specifies conflicting regulations (${nonNegRegs.join(" vs ")}) for ${codeObj.raw}. Which single regulation do you need?`,
+        answer: `Conflicting regulations detected (${nonNegRegs.join(" vs ")}) for ${codeObj.raw}. RIVA never silently picks one regulation over another — please clarify which single regulation you want.`,
+        answerFound: false,
+        documentMatched: false,
+        mode: "rvrjc",
+        reason: "conflicting_regulations_clarification",
+        confidence: 0,
+      },
+      entities: [],
+      provenance: [],
+      conflicts: [],
+      allowAiSynthesis: false,
+    };
+  }
+
+  // Out-of-domain safe abstention
+  if (parsed.intent === "out_of_domain" || resolution.kind === "out_of_domain") {
+    return {
+      payload: {
+        schemaVersion: "4.1.0",
+        ok: true,
+        status: "no_matching_document",
+        query: question,
+        answer:
+          "I couldn't find verified official RVRJC information matching that request — it appears outside RVRJC's institutional scope.\n\n" +
+          "I can help with RVRJC syllabi, regulations, academic calendars, exam timetables, notices, admissions, fees, results, hostel, library, and placements.",
+        answerFound: false,
+        documentMatched: false,
+        mode: "rvrjc",
+        sourceLabel: "Official RVRJC Website",
+        sourceUrl: "https://rvrjcce.ac.in",
+        reason: "out_of_domain_abstention",
+        confidence: 0,
+      },
+      entities: [],
+      provenance: [],
+      conflicts: [],
+      allowAiSynthesis: false,
+    };
+  }
+
+  // Catalogue / repository statistics
+  if (parsed.intent === "catalogue_stats") {
+    const [stats, catForStats] = await Promise.all([getStats(request), getCatalogue(request)]);
+    const statsAns = answerCatalogueStats(question, stats, catForStats);
+    const prov: SourceProvenance[] = statsAns.documentMatched
+      ? [
+          {
+            sourceId: "RIVA-STATS",
+            dataset: "stats",
+            title: "RIVA Institutional Repository Census",
+            identity: {
+              regulation: "INSTITUTIONAL",
+              programme: "ALL",
+              department: "INSTITUTIONAL",
+              subjectCode: "",
+              documentType: "Repository Census",
+            },
+            verificationStatus: "verified_official",
+            sourcePage: "https://rvrjcce.ac.in",
+          },
+        ]
+      : [];
+    return {
+      payload: {
+        schemaVersion: "4.1.0",
+        ok: true,
+        query: question,
+        mode: "rvrjc",
+        ...statsAns,
+      },
+      entities: [],
+      provenance: prov,
+      conflicts: [],
+      allowAiSynthesis: false,
+    };
+  }
+
+  // Navigation help
+  if (parsed.intent === "navigation_help" && parsed.navigationTarget) {
+    const navAns = answerNavigationHelp(parsed.navigationTarget);
+    return {
+      payload: {
+        schemaVersion: "4.1.0",
+        ok: true,
+        query: question,
+        mode: "rvrjc",
+        ...navAns,
+      },
+      entities: [],
+      provenance: [
+        {
+          sourceId: `NAV-${parsed.navigationTarget}`,
+          dataset: "rvrjc_kb",
+          title: navAns.sourceLabel,
+          identity: {
+            regulation: "INSTITUTIONAL",
+            programme: "ALL",
+            department: "INSTITUTIONAL",
+            subjectCode: "",
+            documentType: "Official Portal",
+          },
+          verificationStatus: "verified_official",
+          sourcePage: navAns.sourceUrl,
+        },
+      ],
+      conflicts: [],
+      allowAiSynthesis: false,
+    };
+  }
+
+  // Short academic terminology questions (zero dataset fetch, preserves active context!)
+  if (
+    resolution.kind === "mini_qa_transparent" ||
+    (parsed.intent === "mini_academic_qa" &&
+      !resolution.forceSemesterFollowup &&
+      codes.length === 0)
+  ) {
+    const miniAns = answerMiniAcademicQuestion(question);
+    return {
+      payload: {
+        schemaVersion: "4.1.0",
+        ok: true,
+        query: question,
+        mode: "rvrjc",
+        ...miniAns,
+      },
+      entities: [],
+      provenance: [],
+      conflicts: [],
+      allowAiSynthesis: false,
+    };
+  }
+
+  // R4 Conversational Student Calculators (zero dataset fetch!)
+  if (parsed.intent === "calculator" && codes.length === 0) {
+    return answerConversationalCalculator(question, parsed, reg, prog);
+  }
+
+  // Academic Calendar structured lookup (loads only 26 KB academic_calendars.json!)
+  const isCalendarTurn =
+    parsed.intent === "academic_calendar_query" ||
+    (/\bcalendar\b/i.test(question) &&
+      !/\bexam(?:ination)?\s+time\s*table\b/i.test(question) &&
+      codes.length === 0 &&
+      (Boolean(parsed.semesterType) ||
+        Boolean(parsed.studyYear) ||
+        Boolean(parsed.calendarProgramme) ||
+        Boolean(parsed.academicYear)));
+
+  if (isCalendarTurn) {
+    const calendars = await getAcademicCalendars(request);
+    const effIntent: ParsedIntent = {
+      ...parsed,
+      ...(resolution.effectiveContext.academicYear && !parsed.academicYear
+        ? { academicYear: resolution.effectiveContext.academicYear }
+        : {}),
+      ...(resolution.effectiveContext.semesterType && !parsed.semesterType
+        ? { semesterType: resolution.effectiveContext.semesterType }
+        : {}),
+      ...(resolution.effectiveContext.studyYear && !parsed.studyYear
+        ? {
+            studyYear: resolution.effectiveContext.studyYear as NonNullable<
+              ParsedIntent["studyYear"]
+            >,
+          }
+        : {}),
+    };
+    const calAns = answerAcademicCalendar(question, effIntent, reg, calendars);
+    const matchedRows = filterMatchingCalendarRows(effIntent, reg, calendars);
+    const calEntities = calAns.documentMatched
+      ? buildResultEntitiesFromAnswer({ kind: "calendar", rows: matchedRows })
+      : [];
+    const calProv = calAns.documentMatched
+      ? buildProvenanceFromAnswer({ kind: "calendar", rows: matchedRows }, question)
+      : { provenance: [], conflicts: [] };
+    return {
+      payload: {
+        schemaVersion: "4.1.0",
+        ok: true,
+        query: question,
+        mode: "rvrjc",
+        ...calAns,
+      },
+      entities: calEntities,
+      provenance: calProv.provenance,
+      conflicts: calProv.conflicts,
+      allowAiSynthesis: false,
+    };
+  }
+
+  // Semester-wise subject & laboratory catalogue (lazy-loads only 496 KB semester_catalogue.json!)
+  if (
+    (parsed.intent === "semester_catalogue" || resolution.forceSemesterFollowup) &&
+    codes.length === 0
+  ) {
+    const nonNegSemRegs = extractAllRegulations(question).filter(
+      (r) =>
+        !new RegExp(
+          `\\b(?:not|never|don'?t\\s+(?:want|give|use)|avoid|except)\\s+(?:an?\\s+|the\\s+)?${r.toLowerCase()}\\b`,
+          "i",
+        ).test(question.toLowerCase()),
+    );
+    if (nonNegSemRegs.length >= 2) {
+      return {
+        payload: {
+          schemaVersion: "4.1.0",
+          ok: true,
+          status: "clarification_needed",
+          query: question,
+          clarification: `Multiple regulations specified (${nonNegSemRegs.join(", ")}). Please ask for one regulation at a time.`,
+          answer: `Please specify one regulation at a time (${nonNegSemRegs.join(", ")}). RIVA never mixes courses across regulations.`,
+          answerFound: false,
+          documentMatched: false,
+          mode: "rvrjc",
+          reason: "semester_catalogue_multiple_regulations",
+          confidence: 0,
+        },
+        entities: [],
+        provenance: [],
+        conflicts: [],
+        allowAiSynthesis: false,
+      };
+    }
+
+    const semEntries = await getSemesterCatalogue(request);
+    const effSem = resolution.resolvedSemesterNumber ?? parsed.semesterNumber;
+    const effBranch = resolution.resolvedDepartment || explicitSemBranch.branch;
+    const effScope = resolution.resolvedSemesterScope;
+    const intentForSem: ParsedIntent =
+      effSem !== undefined ? { ...parsed, semesterNumber: effSem } : parsed;
+
+    const semAns = answerSemesterCatalogue(
+      intentForSem,
+      reg,
+      effBranch,
+      explicitSemBranch.multiple,
+      prog,
+      semEntries,
+      { scopeOverride: effScope },
+    );
+
+    let semEntities: ResultEntity[] = [];
+    let semProv: SourceProvenance[] = [];
+    let semConflicts: SourceConflict[] = [];
+    if (semAns.documentMatched) {
+      const matchedCourses = resolveMatchedSemesterCourses(
+        semEntries,
+        reg,
+        effBranch,
+        prog,
+        effSem,
+      );
+      if (matchedCourses.length > 0) {
+        semEntities = buildResultEntitiesFromAnswer({
+          kind: "semester",
+          courses: matchedCourses,
+          scope: effScope,
+        });
+        const built = buildProvenanceFromAnswer(
+          { kind: "semester", courses: matchedCourses, scope: effScope },
+          question,
+        );
+        semProv = built.provenance;
+        semConflicts = built.conflicts;
+      } else {
+        const parsedTable = parseSemesterResultEntitiesFromAnswer(semAns.answer);
+        if (parsedTable) semEntities = parsedTable.entities;
+      }
+    }
+
+    return {
+      payload: {
+        schemaVersion: "4.1.0",
+        ok: true,
+        query: question,
+        mode: "rvrjc",
+        ...semAns,
+      },
+      entities: semEntities,
+      provenance: semProv,
+      conflicts: semConflicts,
+      allowAiSynthesis: false,
+    };
+  }
+
+  // Examination Time Tables (loads only notices.json + academic_calendars.json!)
+  if (parsed.intent === "exam_timetable_query") {
+    const [notices, calendars] = await Promise.all([
+      getNotices(request),
+      getAcademicCalendars(request),
+    ]);
+    const examAns = answerExamTimetables(question, reg, branch, notices, calendars);
+    const examNotices = examAns.notices ?? [];
+    const examEntities = examAns.documentMatched
+      ? buildResultEntitiesFromAnswer({ kind: "notices", items: examNotices })
+      : [];
+    const examProv = examAns.documentMatched
+      ? buildProvenanceFromAnswer({ kind: "notices", items: examNotices }, question)
+      : { provenance: [], conflicts: [] };
+    return {
+      payload: {
+        schemaVersion: "4.1.0",
+        ok: true,
+        query: question,
+        mode: "rvrjc",
+        ...examAns,
+      },
+      entities: examEntities,
+      provenance: examProv.provenance,
+      conflicts: examProv.conflicts,
+      allowAiSynthesis: false,
+    };
+  }
+
+  // Regulation Clause QA (loads only 327 KB regulations_clauses.json!)
+  if (parsed.intent === "regulation_qa" && codes.length === 0) {
+    const regBooklets = await getRegulationClauses(request);
+    if (!reg) {
+      const avail = Array.from(new Set(regBooklets.map((b) => b.reg)))
+        .sort()
+        .reverse();
+      return {
+        payload: {
+          schemaVersion: "4.1.0",
+          ok: true,
+          status: "clarification_needed",
+          query: question,
+          clarification: `Which regulation applies to your question? Available official regulation booklets: ${avail.join(", ")}. (For example: "R24 B.Tech attendance rules" or "R20 CGPA calculation".)`,
+          answer: `Which regulation do you need? Rules such as attendance, medical condonation, grading, SGPA/CGPA, and promotion differ by regulation.\n\nAvailable in our repository: ${avail.join(", ")}.\nExample: "R24 B.Tech attendance rules" or "R20 CGPA calculation".`,
+          answerFound: false,
+          documentMatched: false,
+          mode: "rvrjc",
+          reason: "regulation_not_specified",
+          confidence: 0,
+        },
+        entities: [],
+        provenance: [],
+        conflicts: [],
+        allowAiSynthesis: false,
+      };
+    }
+
+    const regAns = answerRegulationClause(question, reg, prog, regBooklets);
+    const matchedBook = regBooklets.find(
+      (b) => b.reg === reg && (!prog || b.prog === prog || (prog === "" && b.prog === "BTECH")),
+    );
+    const regEntities: ResultEntity[] =
+      regAns.documentMatched && matchedBook
+        ? buildResultEntitiesFromAnswer({
+            kind: "regulation",
+            booklet: enrichRegulationBooklet(matchedBook),
+          })
+        : [];
+    const regProv = regAns.status === "ready" ? regAns.provenance : [];
+    const regConflicts = regAns.status === "ready" ? regAns.conflicts : [];
+    const evidence: GroundedEvidence[] = regProv.map((p) => ({
+      sourceId: p.sourceId,
+      title: p.title,
+      text: regAns.answer,
+      regulation: p.identity.regulation,
+      programme: p.identity.programme,
+      clauseRef: p.clauseRef,
+      pageRef: p.pageRef,
+      url: p.pdfUrl ?? p.sourcePage,
+    }));
+    return {
+      payload: {
+        schemaVersion: "4.1.0",
+        ok: true,
+        query: question,
+        mode: "rvrjc",
+        ...regAns,
+      },
+      entities: regEntities,
+      provenance: regProv,
+      conflicts: regConflicts,
+      clauseCited: regProv[0]?.clauseRef,
+      allowAiSynthesis: Boolean(regAns.answerFound && regAns.documentMatched),
+      aiEvidence: evidence,
+    };
+  }
+
+  // Single exact subject code: O(1) Map lookup across syllabus, combined booklets & semester_catalogue!
+  const explicitLabInQ = /\b(lab|labs|laboratory|practical|practicals|experiments?)\b/i.test(
+    question,
+  );
+  const explicitTheoryInQ = /\btheory\b/i.test(question);
+  const isLabRequest =
+    explicitLabInQ ||
+    (!explicitTheoryInQ &&
+      resolution.kind === "clarification_resolved" &&
+      resolution.effectiveContext.subjectSection === "lab");
+  const isTheoryRequest =
+    explicitTheoryInQ ||
+    (!explicitLabInQ &&
+      resolution.kind === "clarification_resolved" &&
+      resolution.effectiveContext.subjectSection === "theory");
+  const isQbRequest =
+    /\b(question\s*bank|model\s*question|model\s*paper|question\s*paper|previous\s*paper)\b/i.test(
+      question,
+    );
+
+  if (codes.length === 1 && !isQbRequest && parsed.intent !== "comparison") {
+    const codeObj = codes[0]!;
+    const effectiveDeptForSubject =
+      resolution.resolvedDepartment || branch || explicitSemBranch.branch;
+    const effectiveLastUnit = resolution.effectiveContext.lastUnit;
+    const effectiveExplainedUnits = resolution.effectiveContext.explainedUnits;
+
+    if (reg) {
+      const [stdMatches, combMatches, semMatches] = await Promise.all([
+        getStructuredSyllabiByRegCode(request, reg, codeObj.key),
+        getCombinedSubjectsByRegCode(request, reg, codeObj.key),
+        getSemesterCoursesByRegCode(request, reg, codeObj.key),
+      ]);
+
+      let resolvedUnitLabel: string | undefined;
+      const stdFiltered = (
+        isLabRequest
+          ? stdMatches.filter((s) => s.lab)
+          : isTheoryRequest
+            ? stdMatches.filter((s) => !s.lab)
+            : stdMatches
+      ).filter(
+        (s) =>
+          !effectiveDeptForSubject ||
+          s.dept === effectiveDeptForSubject ||
+          stdMatches.every((x) => x.dept !== effectiveDeptForSubject),
+      );
+      const chosenForUnit = stdFiltered[0];
+
+      if (chosenForUnit && parsed.unitFollowupMode === "next") {
+        const avail = chosenForUnit.units.map((u) => u.unit);
+        const nextU = nextUnitAfter(effectiveLastUnit, avail);
+        if (!nextU) {
+          const safePdf = safeExternalUrl(chosenForUnit.url);
+          const safeSrc = safeExternalUrl(chosenForUnit.src);
+          const builtProv = buildProvenanceFromAnswer(
+            {
+              kind: "subject",
+              id: chosenForUnit.id,
+              reg: chosenForUnit.reg,
+              prog: prog || "BTECH",
+              dept: chosenForUnit.dept,
+              code: chosenForUnit.code,
+              title: chosenForUnit.title,
+              docType: chosenForUnit.lab ? "Lab Syllabus" : "Syllabus",
+              section: chosenForUnit.lab ? "lab" : "theory",
+              pdfUrl: safePdf,
+              sourcePage: safeSrc,
+            },
+            question,
+          );
+          return {
+            payload: {
+              schemaVersion: "4.1.0",
+              ok: true,
+              status: "ready",
+              query: question,
+              answer:
+                `📄 ${chosenForUnit.title}\nIdentifiers: ${[chosenForUnit.reg, chosenForUnit.dept, chosenForUnit.code, chosenForUnit.lab ? "Lab Syllabus" : "Syllabus"].join(" · ")}\n\n` +
+                `You have already reached the final unit (${effectiveLastUnit}) of this syllabus. Available units:\n` +
+                chosenForUnit.units.map((u) => `• ${u.unit}: ${u.heading}`).join("\n"),
+              answerFound: true,
+              documentMatched: true,
+              mode: "rvrjc",
+              sourceLabel: `⬇️ Official PDF (${chosenForUnit.reg} ${chosenForUnit.code})`,
+              sourceUrl: safePdf || safeSrc,
+              pdfUrl: safePdf,
+              source: {
+                id: chosenForUnit.id,
+                title: chosenForUnit.title,
+                category: "syllabi",
+                documentType: chosenForUnit.lab ? "Lab Syllabus" : "Syllabus",
+                department: chosenForUnit.dept,
+                regulation: chosenForUnit.reg,
+                subjectCode: chosenForUnit.code,
+                year: "",
+                format: "pdf",
+                verificationStatus: "verified_official",
+                publicationDate: "",
+                pdfUrl: safePdf,
+                sourcePage: safeSrc,
+              },
+              reason: "syllabus_already_at_final_unit",
+              confidence: 0.96,
+            },
+            entities: buildResultEntitiesFromAnswer({
+              kind: "subject",
+              id: chosenForUnit.id,
+              reg: chosenForUnit.reg,
+              prog: prog || "BTECH",
+              dept: chosenForUnit.dept,
+              code: chosenForUnit.code,
+              title: chosenForUnit.title,
+              docType: chosenForUnit.lab ? "Lab Syllabus" : "Syllabus",
+              section: chosenForUnit.lab ? "lab" : "theory",
+              pdfUrl: safePdf,
+              sourcePage: safeSrc,
+            }),
+            provenance: builtProv.provenance,
+            conflicts: builtProv.conflicts,
+            allowAiSynthesis: false,
+          };
+        }
+        resolvedUnitLabel = nextU;
+      } else if (chosenForUnit && parsed.unitFollowupMode === "simplify") {
+        resolvedUnitLabel =
+          parsed.unitNumber === "LAST"
+            ? chosenForUnit.units[chosenForUnit.units.length - 1]?.unit
+            : parsed.unitNumber
+              ? `UNIT ${parsed.unitNumber}`
+              : effectiveLastUnit || chosenForUnit.units[0]?.unit;
+      }
+
+      const subjAns = answerIndividualSubject({
+        reg,
+        codeKey: codeObj.key,
+        codeRaw: codeObj.raw,
+        branch: effectiveDeptForSubject,
+        prog,
+        intent: parsed,
+        isLabRequest,
+        isTheoryRequest,
+        stdMatches,
+        combMatches,
+        semMatches,
+        ...(resolvedUnitLabel ? { resolvedUnitLabel } : {}),
+        ...(parsed.unitFollowupMode === "remaining"
+          ? { excludeUnits: effectiveExplainedUnits }
+          : {}),
+        ...(resolution.inheritedAssumption
+          ? { assumptionNote: resolution.inheritedAssumption }
+          : {}),
+        ...(resolution.resolvedFromListNote
+          ? { resolvedFromListNote: resolution.resolvedFromListNote }
+          : {}),
+        opts: {
+          ...(parsed.unitFollowupMode === "simplify" ? { simplify: true } : {}),
+          ...(parsed.unitFollowupMode === "source_attribution" ? { sourceOnly: true } : {}),
+          ...(parsed.unitFollowupMode === "original_pdf" ? { originalPdfOnly: true } : {}),
+        },
+      });
+
+      if (subjAns) {
+        const src = "source" in subjAns ? subjAns.source : undefined;
+        const matchedSemForProv = semMatches.filter(
+          (e) =>
+            (!effectiveDeptForSubject || e.dept === effectiveDeptForSubject) &&
+            (!prog || e.prog === prog),
+        );
+        const subjProv: SourceProvenance[] = src
+          ? buildProvenanceFromAnswer(
+              {
+                kind: "subject",
+                id: src.id,
+                reg: src.regulation,
+                prog: prog || (reg === "R25" ? "MTECH" : "BTECH"),
+                dept: src.department,
+                code: src.subjectCode,
+                title: src.title,
+                docType: src.documentType,
+                pdfUrl: src.pdfUrl,
+                sourcePage: src.sourcePage,
+              },
+              question,
+            ).provenance
+          : matchedSemForProv.length > 0
+            ? buildProvenanceFromAnswer(
+                { kind: "semester", courses: matchedSemForProv.slice(0, 4) },
+                question,
+              ).provenance
+            : [];
+        const subjConflicts = detectSourceConflicts({
+          semCourses: matchedSemForProv.slice(0, 2),
+          combinedEntries: combMatches.slice(0, 2),
+          query: question,
+        });
+        const subjEntities: ResultEntity[] = src
+          ? buildResultEntitiesFromAnswer({
+              kind: "subject",
+              id: src.id,
+              reg: src.regulation,
+              prog: prog || (reg === "R25" ? "MTECH" : "BTECH"),
+              dept: src.department,
+              ...(matchedSemForProv[0]?.sem !== undefined
+                ? { sem: matchedSemForProv[0].sem }
+                : resolution.effectiveContext.semesterNumber !== undefined
+                  ? { sem: resolution.effectiveContext.semesterNumber }
+                  : {}),
+              code: src.subjectCode,
+              title: src.title,
+              docType: src.documentType,
+              section: /lab/i.test(src.documentType) ? "lab" : "theory",
+              pdfUrl: src.pdfUrl,
+              sourcePage: src.sourcePage,
+            })
+          : [];
+        return {
+          payload: {
+            schemaVersion: "4.1.0",
+            ok: true,
+            query: question,
+            mode: "rvrjc",
+            ...subjAns,
+          },
+          entities: subjEntities,
+          provenance: subjProv,
+          conflicts: subjConflicts,
+          unitExplained: resolvedUnitLabel,
+          allowAiSynthesis: Boolean(
+            subjAns.answerFound &&
+            subjAns.documentMatched &&
+            parsed.unitFollowupMode === "simplify",
+          ),
+          aiEvidence: src
+            ? [
+                {
+                  sourceId: src.id,
+                  title: src.title,
+                  text: subjAns.answer,
+                  regulation: src.regulation,
+                  department: src.department,
+                  subjectCode: src.subjectCode,
+                  url: src.pdfUrl || src.sourcePage,
+                },
+              ]
+            : undefined,
+        };
+      }
+    } else {
+      // Missing regulation — list ALL regulations truthfully (standalone, combined booklets, AND official semester schemes)
+      const [catMissing, combMissing, semMissing] = await Promise.all([
+        getCatalogue(request),
+        getCombinedSubjects(request),
+        getSemesterCoursesByCode(request, codeObj.key),
+      ]);
+      const regsStandalone = catMissing
+        .filter(
+          (c) => c.avail === "available" && normalizeSubjectCode(c.code) === codeObj.key && c.reg,
+        )
+        .map((c) => c.reg);
+      const regsSem = semMissing.map((e) => e.reg);
+      const regsCombined = combMissing
+        .filter((c) => normalizeSubjectCode(c.code) === codeObj.key && c.reg)
+        .map((c) => `${c.reg} (combined booklet)`);
+      const allRegs = Array.from(new Set([...regsStandalone, ...regsSem, ...regsCombined])).sort();
+      const availNote =
+        allRegs.length > 0
+          ? ` Available regulations in our repository for ${codeObj.raw}: ${allRegs.join(", ")}.`
+          : "";
+      const prompt = `Which regulation do you need for ${codeObj.raw}? (For example: R26, R24, R20, R18.)${availNote}`;
+      return {
+        payload: {
+          schemaVersion: "4.1.0",
+          ok: true,
+          status: "clarification_needed",
+          query: question,
+          clarification: prompt,
+          answer: prompt,
+          answerFound: false,
+          documentMatched: false,
+          mode: "rvrjc",
+          reason: "regulation_required_for_subject_code",
+          confidence: 0,
+        },
+        entities: [],
+        provenance: [],
+        conflicts: [],
+        pendingClarification: {
+          kind: "missing_regulation",
+          originalIntent: parsed.intent,
+          partialContext: {
+            domain: "subject",
+            subjectCode: codeObj.raw,
+            ...(effectiveDeptForSubject ? { department: effectiveDeptForSubject } : {}),
+            ...(prog ? { programme: prog } : {}),
+            ...(isLabRequest
+              ? { subjectSection: "lab" as const }
+              : isTheoryRequest
+                ? { subjectSection: "theory" as const }
+                : {}),
+          },
+          missingFields: ["regulation"],
+          pendingCode: codeObj.raw,
+          askedAtTurn: 0,
+        },
+        allowAiSynthesis: false,
+      };
+    }
+  }
+
+  // Fast-path Institutional KB before loading 6.89 MB retrieval_index.json!
+  // Guarded so academic/document/notice/comparison/question-bank queries still run strict academic retrieval.
+  const isAcademicOrDocPhrase =
+    codes.length > 0 ||
+    isQbRequest ||
+    parsed.intent !== "institutional_info" ||
+    /\b(pdf|document|doc|syllabus|syllabi|lab|question\s*bank|model\s*paper|curriculum|notice|circular|grievance)\b/i.test(
+      question,
+    );
+
+  if (!isAcademicOrDocPhrase) {
+    // Combined hostel + transport facilities question
+    if (/\bhostel\b/i.test(question) && /\b(bus|transport)\b/i.test(question)) {
+      const hostelChunk = KB.find((c) => /hostel/i.test(c.id) || c.keywords.includes("hostel"));
+      const busChunk = KB.find((c) => /transport|bus/i.test(c.id) || c.keywords.includes("bus"));
+      if (hostelChunk && busChunk) {
+        const combinedText =
+          hostelChunk.id === busChunk.id
+            ? `🏠🚌 ${hostelChunk.topic}:\n${hostelChunk.answer}`
+            : `🏠 ${hostelChunk.topic}:\n${hostelChunk.answer}\n\n🚌 ${busChunk.topic}:\n${busChunk.answer}`;
+        const prov = [
+          buildKbProvenance(hostelChunk),
+          ...(busChunk.id !== hostelChunk.id ? [buildKbProvenance(busChunk)] : []),
+        ];
+        return {
+          payload: {
+            schemaVersion: "4.1.0",
+            ok: true,
+            status: "ready",
+            query: question,
+            answer: combinedText,
+            answerFound: true,
+            documentMatched: true,
+            mode: "rvrjc",
+            sourceLabel: "Official Facilities & Transport Pages",
+            sourceUrl:
+              safeExternalUrl(hostelChunk.sourceUrl) || "https://rvrjcce.ac.in/xfacilities.php",
+            reason: "combined_hostel_transport_kb_match",
+            confidence: 0.94,
+          },
+          entities: [],
+          provenance: prov,
+          conflicts: [],
+          allowAiSynthesis: false,
+        };
+      }
+    }
+
+    // Specific branch/category tuition fee direct answer
+    const specificFee = tryAnswerSpecificFee(question);
+    if (specificFee) {
+      const feeChunk = KB.find((c) => c.id === "fee-structure");
+      return {
+        payload: {
+          schemaVersion: "4.1.0",
+          ok: true,
+          status: "ready",
+          query: question,
+          answer: specificFee,
+          answerFound: true,
+          documentMatched: true,
+          mode: "rvrjc",
+          sourceLabel: "Official Fee Structure (2026-27)",
+          sourceUrl: "https://rvrjcce.ac.in/xfeestructure.php",
+          reason: "specific_fee_matched",
+          confidence: 0.96,
+        },
+        entities: [],
+        provenance: feeChunk ? [buildKbProvenance(feeChunk)] : [],
+        conflicts: [],
+        allowAiSynthesis: false,
+      };
+    }
+
+    // Verified Institutional KB (bridged with M1 activeContext — never legacy sticky history!)
+    const rankedKb = KB.map((c) => ({
+      c,
+      s: scoreKbChunk(question, c) + contextBoostFromActive(c, resolution.effectiveContext),
+    })).sort((a, b) => b.s - a.s);
+
+    const bestKb = rankedKb[0];
+    if (bestKb && bestKb.s >= 0.34) {
+      const safeSrc = safeExternalUrl(bestKb.c.sourceUrl);
+      const safePdf = safeExternalUrl(bestKb.c.pdfUrl);
+      const prov = buildKbProvenance(bestKb.c);
+      return {
+        payload: {
+          schemaVersion: "4.1.0",
+          ok: true,
+          status: "ready",
+          query: question,
+          answer: bestKb.c.answer,
+          answerFound: true,
+          documentMatched: true,
+          mode: "rvrjc",
+          sourceLabel: bestKb.c.sourceLabel,
+          sourceUrl: safeSrc || undefined,
+          pdfUrl: safePdf || undefined,
+          source: {
+            id: `KB-${bestKb.c.id}`,
+            title: bestKb.c.topic,
+            category: "institutional_kb",
+            documentType: "Verified Official Page Summary",
+            department: "INSTITUTIONAL",
+            regulation: resolution.effectiveContext.regulation || "",
+            subjectCode: "",
+            year: "",
+            format: "html",
+            verificationStatus: "verified_official",
+            publicationDate: "",
+            pdfUrl: safePdf,
+            sourcePage: safeSrc,
+          },
+          reason: "institutional_kb_match",
+          confidence: Math.min(0.95, Math.round(bestKb.s * 100) / 100),
+        },
+        entities: [],
+        provenance: [prov],
+        conflicts: [],
+        allowAiSynthesis: true,
+        aiEvidence: [
+          {
+            sourceId: prov.sourceId,
+            title: prov.title,
+            text: bestKb.c.answer,
+            url: safePdf || safeSrc,
+          },
+        ],
+      };
+    }
+  }
+
+  // Load catalogue lazily for non-syllabus title lookup, Grievance conflict, & strict retrieval
+  const catalogue = await getCatalogue(request);
+
+  // Explicit Grievance Redressal Policy conflict resolution (RIVA-DOC-00083 broken vs RIVA-DOC-00084 verified)
+  if (codes.length === 0 && /\bgrievance\b/i.test(question)) {
+    const grc = resolveCatalogueConflict(catalogue, question);
+    if (grc.activeItem) {
+      const safePdf = safeExternalUrl(grc.activeItem.url);
+      const safeSrc = safeExternalUrl(grc.activeItem.src);
+      return {
+        payload: {
+          schemaVersion: "4.1.0",
+          ok: true,
+          status: "ready",
+          query: question,
+          answer:
+            `📄 ${grc.activeItem.title}\n` +
+            `Identifiers: ${grc.activeItem.dept} · ${grc.activeItem.type}\n` +
+            `Verification: Verified Official Document (${grc.activeItem.id}) · Format: ${grc.activeItem.fmt.toUpperCase()}\n\n` +
+            `Note: Upstream catalogue conflict resolved — superseded broken duplicate RIVA-DOC-00083 in favor of verified official document ${grc.activeItem.id}.`,
+          answerFound: true,
+          documentMatched: true,
+          mode: "rvrjc",
+          sourceLabel: `⬇️ Official ${grc.activeItem.fmt.toUpperCase()} (${grc.activeItem.id})`,
+          sourceUrl: safePdf || safeSrc,
+          pdfUrl: safePdf || undefined,
+          source: {
+            id: grc.activeItem.id,
+            title: grc.activeItem.title,
+            category: grc.activeItem.cat,
+            documentType: grc.activeItem.type,
+            department: grc.activeItem.dept,
+            regulation: grc.activeItem.reg,
+            subjectCode: grc.activeItem.code,
+            year: grc.activeItem.year,
+            format: grc.activeItem.fmt,
+            verificationStatus: grc.activeItem.status,
+            publicationDate: grc.activeItem.pubDate,
+            pdfUrl: safePdf,
+            sourcePage: safeSrc,
+          },
+          reason: "institutional_document_title_match",
+          confidence: 0.96,
+        },
+        entities: [],
+        provenance: grc.provenance,
+        conflicts: grc.conflicts,
+        allowAiSynthesis: false,
+      };
+    }
+  }
+
+  // Explicit non-syllabus institutional document title lookup ("document titled X", "download official PDF for X")
+  if (
+    codes.length === 0 &&
+    !reg &&
+    /\bdocument\s+titled\b|\bpdf\s+titled\b|\bofficial\s+(?:college\s+)?document\s+(?:titled|called|named)\b|\bdownload\s+the\s+official\s+pdf\s+for\b/i.test(
+      question,
+    )
+  ) {
+    const titleClean = question
+      .replace(
+        /^.*?(?:document\s+titled|pdf\s+titled|document\s+(?:called|named)|official\s+pdf\s+for)\s+/i,
+        "",
+      )
+      .replace(/[?.!"']+$/g, "")
+      .trim()
+      .toLowerCase();
+    const tWords = titleClean
+      .split(/[^a-z0-9]+/)
+      .filter(
+        (w) =>
+          w.length >= 3 &&
+          !["the", "and", "for", "with", "during", "academic", "year", "pdf"].includes(w),
+      );
+    if (tWords.length >= 1) {
+      const availHits = catalogue
+        .filter((c) => c.avail === "available" && c.cat !== "syllabi")
+        .map((c) => {
+          const tl = c.title.toLowerCase();
+          const exact = tl === titleClean || (titleClean.length >= 8 && tl.includes(titleClean));
+          const wordHits = tWords.filter((w) => tl.includes(w)).length;
+          return {
+            c,
+            exact,
+            score: (exact ? 100 : 0) + wordHits * 10,
+            cov: wordHits / tWords.length,
+          };
+        })
+        .filter((x) => x.exact || x.cov >= 0.7)
+        .sort((a, b) => b.score - a.score);
+
+      const isGenericTitle =
+        /^(?:view\s+report|click\s+here|download|document|report|\d{4}\s*[-–]\s*\d{2,4})$/i.test(
+          titleClean,
+        );
+      const topScore = availHits[0]?.score ?? 0;
+      const tiedHits = availHits.filter((x) => x.score === topScore);
+      if (availHits.length > 0 && (isGenericTitle || tiedHits.length > 1) && availHits.length > 1) {
+        const list = availHits
+          .slice(0, 5)
+          .map(
+            (x) =>
+              `• ${x.c.id}: ${x.c.title} [${x.c.dept}${x.c.year ? ` · ${x.c.year}` : ""} · ${x.c.type}]`,
+          )
+          .join("\n");
+        return {
+          payload: {
+            schemaVersion: "4.1.0",
+            ok: true,
+            status: "clarification_needed",
+            query: question,
+            clarification: `Multiple official documents match "${titleClean}" (${availHits.length} records). Please specify the document ID or department:\n${list}`,
+            answer: `Multiple official documents share the generic title "${titleClean}" (${availHits.length} available records). Please specify the exact document ID, department, or full title:\n\n${list}`,
+            answerFound: false,
+            documentMatched: false,
+            mode: "rvrjc",
+            reason: "ambiguous_generic_document_title",
+            confidence: 0,
+          },
+          entities: [],
+          provenance: [],
+          conflicts: [],
+          allowAiSynthesis: false,
+        };
+      }
+      if (availHits[0]) {
+        const hit = availHits[0].c;
+        const safePdf = safeExternalUrl(hit.url);
+        const safeSrc = safeExternalUrl(hit.src);
+        const confRes = resolveCatalogueConflict(catalogue, hit.title);
+        return {
+          payload: {
+            schemaVersion: "4.1.0",
+            ok: true,
+            status: "ready",
+            query: question,
+            answer: `📄 ${hit.title}\nIdentifiers: ${hit.dept}${hit.reg ? ` · ${hit.reg}` : ""} · ${hit.type}\nVerification: ${hit.status === "verified_official" ? "Verified Official Document" : "Downloaded (pending human review)"} · Format: ${hit.fmt.toUpperCase()}`,
+            answerFound: true,
+            documentMatched: true,
+            mode: "rvrjc",
+            sourceLabel: `⬇️ Official ${hit.fmt.toUpperCase()}`,
+            sourceUrl: safePdf || safeSrc,
+            pdfUrl: safePdf || undefined,
+            source: {
+              id: hit.id,
+              title: hit.title,
+              category: hit.cat,
+              documentType: hit.type,
+              department: hit.dept,
+              regulation: hit.reg,
+              subjectCode: hit.code,
+              year: hit.year,
+              format: hit.fmt,
+              verificationStatus: hit.status,
+              publicationDate: hit.pubDate,
+              pdfUrl: safePdf,
+              sourcePage: safeSrc,
+            },
+            reason: "institutional_document_title_match",
+            confidence: 0.94,
+          },
+          entities: [],
+          provenance:
+            confRes.provenance.length > 0
+              ? confRes.provenance
+              : [
+                  {
+                    sourceId: hit.id,
+                    dataset: "catalogue",
+                    title: hit.title,
+                    identity: {
+                      regulation: hit.reg || "INSTITUTIONAL",
+                      programme: "ALL",
+                      department: hit.dept || "INSTITUTIONAL",
+                      subjectCode: hit.code || "",
+                      documentType: hit.type,
+                    },
+                    verificationStatus:
+                      hit.status === "verified_official"
+                        ? "verified_official"
+                        : "downloaded_unverified",
+                    ...(safePdf ? { pdfUrl: safePdf } : {}),
+                    ...(safeSrc ? { sourcePage: safeSrc } : {}),
+                  },
+                ],
+          conflicts: confRes.conflicts,
+          allowAiSynthesis: false,
+        };
+      }
+
+      const brokenHits = catalogue
+        .filter((c) => c.avail === "broken")
+        .map((c) => {
+          const tl = c.title.toLowerCase();
+          const exact = tl === titleClean || (titleClean.length >= 8 && tl.includes(titleClean));
+          const wordHits = tWords.filter((w) => tl.includes(w)).length;
+          return {
+            c,
+            exact,
+            score: (exact ? 100 : 0) + wordHits * 10,
+            cov: wordHits / tWords.length,
+          };
+        })
+        .filter((x) => x.exact || x.cov >= 0.7)
+        .sort((a, b) => b.score - a.score);
+      if (brokenHits[0]) {
+        const b = brokenHits[0].c;
+        return {
+          payload: {
+            schemaVersion: "4.1.0",
+            ok: true,
+            status: "no_matching_document",
+            query: question,
+            answer: `The official document "${b.title}" (${b.id}) is tracked in the RIVA catalogue, but its upstream college server link returned a broken HTTP status (404/410) during verification and could not be downloaded. RIVA will not serve a broken or fabricated PDF link.`,
+            answerFound: false,
+            documentMatched: false,
+            mode: "rvrjc",
+            sourceLabel: "Official Source Page",
+            sourceUrl: safeExternalUrl(b.src) || "https://rvrjcce.ac.in",
+            reason: "upstream_document_broken_link",
+            confidence: 0,
+          },
+          entities: [],
+          provenance: [],
+          conflicts: [],
+          allowAiSynthesis: false,
+        };
+      }
+    }
+  }
+
+  // Fallback to strict core academic retrieval (comparison, question_bank, lab mismatch, notices, missing code gates, non-syllabus excerpt!)
+  let cleanedQueryForStrict =
+    codes.length === 1 && rawCodes.length > 1
+      ? question.replace(
+          new RegExp(
+            `\\b(?:do\\s+not\\s+substitute|don'?t\\s+substitute|not)\\s+(?:${rawCodes
+              .filter((c) => c.key !== codes[0]!.key)
+              .map((c) => c.raw)
+              .join("|")})\\b`,
+            "gi",
+          ),
+          "",
+        )
+      : question;
+  if (codes.length === 1 && rawCodes.length === 0 && reg) {
+    cleanedQueryForStrict = `${reg} ${codes[0]!.raw} ${cleanedQueryForStrict}`;
+  }
+
+  // Skip 6.89 MB retrieval_index.json for pure notice queries!
+  const isPureNoticeQuery = parsed.intent === "notice_query" && codes.length === 0;
+  const [retrievalDocs, notices] = await Promise.all([
+    isPureNoticeQuery ? Promise.resolve([]) : getRetrievalIndex(request),
+    getNotices(request),
+  ]);
+
+  const strict = runStrictAcademicRetrieval(
+    cleanedQueryForStrict,
+    history,
+    catalogue,
+    retrievalDocs,
+    notices,
+  );
+
+  if (strict.reason === "exact_document_not_found" && codes.length === 1 && reg) {
+    const dupHit = catalogue.find(
+      (c) =>
+        c.avail === "duplicate" && c.reg === reg && normalizeSubjectCode(c.code) === codes[0]!.key,
+    );
+    if (dupHit) {
+      const canon = catalogue.find((c) => c.id === dupHit.dupOf);
+      return {
+        payload: {
+          schemaVersion: "4.1.0",
+          ok: true,
+          status: "no_matching_document",
+          query: question,
+          answer:
+            `${reg} ${dupHit.code} (${dupHit.title}) is catalogued as a duplicate (${dupHit.size} bytes, identical SHA-256 hash) of ${dupHit.dupOf}` +
+            `${canon ? ` (${canon.code} — ${canon.title})` : ""} on the college web server. ` +
+            `To avoid substituting the wrong subject, RIVA has not served ${canon?.code || dupHit.dupOf} as ${dupHit.code}. Check the official department scheme page for the complete PDF.`,
+          answerFound: false,
+          documentMatched: false,
+          mode: "rvrjc",
+          sourceLabel: "Official Department Scheme & Syllabus",
+          sourceUrl: safeExternalUrl(dupHit.src) || "https://rvrjcce.ac.in",
+          reason: "duplicate_upstream_stub_no_substitution",
+          confidence: 0,
+        },
+        entities: [],
+        provenance: [],
+        conflicts: [
+          {
+            kind: "upstream_duplicate_stub",
+            description: `${reg} ${dupHit.code} is an upstream SHA-256 duplicate of ${dupHit.dupOf}.`,
+            affectedSources: [dupHit.id, dupHit.dupOf].filter(Boolean),
+            resolutionPolicy: "Refuse substitution and report duplicate stub honestly.",
+          },
+        ],
+        allowAiSynthesis: false,
+      };
+    }
+  }
+
+  if (strict.reason !== "defer_to_institutional_kb") {
+    if (
+      strict.status === "notice_results" &&
+      strict.notices &&
+      /\bexam/i.test(question) &&
+      !/\bcalendar/i.test(question)
+    ) {
+      const todayInt = Number(new Date().toISOString().slice(0, 10).replace(/-/g, ""));
+      const parseDmy = (s: string) => {
+        const m = s.match(/(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})/);
+        return m?.[1] && m[2] && m[3]
+          ? Number(`${m[3]}${m[2].padStart(2, "0")}${m[1].padStart(2, "0")}`)
+          : 0;
+      };
+      const examOnly = notices
+        .filter((n) => n.category === "examination" && (!reg || n.regulation === reg))
+        .sort((a, b) => parseDmy(b.publication_date) - parseDmy(a.publication_date))
+        .slice(0, 8);
+      const lines = [
+        `📢 Official Examination Notices & Time Tables${reg ? ` (${reg})` : ""} (academic calendars excluded):`,
+        "",
+      ];
+      for (const n of examOnly) {
+        const dInt = parseDmy(n.publication_date);
+        const tag =
+          dInt > todayInt
+            ? "Upcoming / Scheduled Exam End Date"
+            : n.publication_date
+              ? "Exam End Date"
+              : `Collected ${n.collection_date}`;
+        lines.push(
+          `• ${n.title.slice(0, 145)} [${n.department}${n.regulation ? ` · ${n.regulation}` : ""} · ${n.publication_date ? `${n.publication_date} — ${tag}` : tag}]`,
+        );
+      }
+      lines.push("");
+      lines.push(
+        "Note: Future-dated entries reflect scheduled Examination End Dates published by the Examination Cell, not past publication dates.",
+      );
+      const builtNotices = buildProvenanceFromAnswer(
+        { kind: "notices", items: examOnly },
+        question,
+      );
+      return {
+        payload: {
+          schemaVersion: "4.1.0",
+          ok: true,
+          status: "notice_results",
+          query: question,
+          answer: lines.join("\n"),
+          answerFound: examOnly.length > 0,
+          documentMatched: examOnly.length > 0,
+          mode: "rvrjc",
+          notices: examOnly.map((n) => ({
+            ...n,
+            title:
+              parseDmy(n.publication_date) > todayInt
+                ? `${n.title} [Future-dated Exam End Date]`
+                : n.title,
+          })),
+          sourceLabel: "Official Examination Time Tables",
+          sourceUrl: "https://rvrjcce.ac.in/xexamtimetables.php",
+          reason: "exam_notices_separated_from_calendars",
+          confidence: 0.92,
+        },
+        entities: buildResultEntitiesFromAnswer({ kind: "notices", items: examOnly }),
+        provenance: builtNotices.provenance,
+        conflicts: builtNotices.conflicts,
+        allowAiSynthesis: false,
+      };
+    }
+
+    const strictProv: SourceProvenance[] = [];
+    if (strict.source) {
+      strictProv.push({
+        sourceId: strict.source.id,
+        dataset: strict.source.category === "notices" ? "notices" : "catalogue",
+        title: strict.source.title,
+        identity: {
+          regulation: strict.source.regulation || "INSTITUTIONAL",
+          programme: prog || "ALL",
+          department: strict.source.department || "INSTITUTIONAL",
+          subjectCode: strict.source.subjectCode || "",
+          documentType: strict.source.documentType,
+        },
+        verificationStatus:
+          strict.source.verificationStatus === "verified_official"
+            ? "verified_official"
+            : "downloaded_unverified",
+        ...(strict.source.pdfUrl ? { pdfUrl: strict.source.pdfUrl } : {}),
+        ...(strict.source.sourcePage ? { sourcePage: strict.source.sourcePage } : {}),
+      });
+    } else if (strict.notices && strict.notices.length > 0) {
+      strictProv.push(
+        ...buildProvenanceFromAnswer({ kind: "notices", items: strict.notices }, question)
+          .provenance,
+      );
+    }
+
+    return {
+      payload: {
+        ...(strict as unknown as Record<string, unknown>),
+        schemaVersion: "4.1.0",
+      },
+      entities: strict.notices
+        ? buildResultEntitiesFromAnswer({ kind: "notices", items: strict.notices })
+        : [],
+      provenance: strictProv,
+      conflicts: [],
+      allowAiSynthesis: false,
+    };
+  }
+
+  // Fallback Institutional KB + Cross-document check if fast path was skipped
+  const specificFee = tryAnswerSpecificFee(question);
+  if (specificFee) {
+    const feeChunk = KB.find((c) => c.id === "fee-structure");
+    return {
+      payload: {
+        schemaVersion: "4.1.0",
+        ok: true,
+        status: "ready",
+        query: question,
+        answer: specificFee,
+        answerFound: true,
+        documentMatched: true,
+        mode: "rvrjc",
+        sourceLabel: "Official Fee Structure (2026-27)",
+        sourceUrl: "https://rvrjcce.ac.in/xfeestructure.php",
+        reason: "specific_fee_matched",
+        confidence: 0.96,
+      },
+      entities: [],
+      provenance: feeChunk ? [buildKbProvenance(feeChunk)] : [],
+      conflicts: [],
+      allowAiSynthesis: false,
+    };
+  }
+
+  const ranked = KB.map((c) => ({
+    c,
+    s: scoreKbChunk(question, c) + contextBoostFromActive(c, resolution.effectiveContext),
+  })).sort((a, b) => b.s - a.s);
+
+  const best = ranked[0];
+  if (best && best.s >= 0.34) {
+    const safeSrc = safeExternalUrl(best.c.sourceUrl);
+    const safePdf = safeExternalUrl(best.c.pdfUrl);
+    const prov = buildKbProvenance(best.c);
+    return {
+      payload: {
+        schemaVersion: "4.1.0",
+        ok: true,
+        status: "ready",
+        query: question,
+        answer: best.c.answer,
+        answerFound: true,
+        documentMatched: true,
+        mode: "rvrjc",
+        sourceLabel: best.c.sourceLabel,
+        sourceUrl: safeSrc || undefined,
+        pdfUrl: safePdf || undefined,
+        source: {
+          id: `KB-${best.c.id}`,
+          title: best.c.topic,
+          category: "institutional_kb",
+          documentType: "Verified Official Page Summary",
+          department: "INSTITUTIONAL",
+          regulation: resolution.effectiveContext.regulation || "",
+          subjectCode: "",
+          year: "",
+          format: "html",
+          verificationStatus: "verified_official",
+          publicationDate: "",
+          pdfUrl: safePdf,
+          sourcePage: safeSrc,
+        },
+        reason: "institutional_kb_match",
+        confidence: Math.min(0.95, Math.round(best.s * 100) / 100),
+      },
+      entities: [],
+      provenance: [prov],
+      conflicts: [],
+      allowAiSynthesis: false,
+    };
+  }
+
+  // Strict non-syllabus institutional document excerpt fallback
+  const qWords = tokens(question).filter(
+    (w) =>
+      w.length >= 4 &&
+      ![
+        "rvrjc",
+        "rvr",
+        "engineering",
+        "full",
+        "name",
+        "where",
+        "located",
+        "find",
+        "page",
+        "official",
+        "students",
+        "student",
+      ].includes(w),
+  );
+  if (qWords.length >= 2) {
+    const docHits = retrievalDocs
+      .filter((d) => d.cat !== "syllabi" && d.cat !== "examination")
+      .map((d) => {
+        const titleL = d.title.toLowerCase();
+        const excL = d.excerpt.toLowerCase();
+        let hitWords = 0;
+        let s = 0;
+        for (const w of qWords) {
+          const inTitle = titleL.includes(w);
+          const inExc = excL.includes(w);
+          if (inTitle || inExc) hitWords++;
+          if (inTitle) s += 6;
+          if (inExc) s += 2;
+        }
+        return { d, s, coverage: hitWords / qWords.length };
+      })
+      .filter((x) => x.coverage >= 0.65 && x.s >= 10)
+      .sort((a, b) => b.s - a.s);
+
+    const topDoc = docHits[0]?.d;
+    if (topDoc) {
+      const safePdf = safeExternalUrl(topDoc.url);
+      const safeSrc = safeExternalUrl(topDoc.src);
+      const snippet = topDoc.excerpt
+        .replace(/\[\[PAGE[^\]]*\]\]/g, "")
+        .replace(/\s+/g, " ")
+        .trim()
+        .slice(0, 480);
+      return {
+        payload: {
+          schemaVersion: "4.1.0",
+          ok: true,
+          status: "ready",
+          query: question,
+          answer: `📄 ${topDoc.title}\nScope: ${topDoc.dept}${topDoc.reg ? ` · ${topDoc.reg}` : ""} · ${topDoc.type}\n\n${snippet}${snippet.length >= 480 ? "…" : ""}`,
+          answerFound: true,
+          documentMatched: true,
+          mode: "rvrjc",
+          sourceLabel: `⬇️ Official ${topDoc.fmt.toUpperCase()}`,
+          sourceUrl: safePdf || safeSrc,
+          pdfUrl: safePdf || undefined,
+          source: {
+            id: topDoc.id,
+            title: topDoc.title,
+            category: topDoc.cat,
+            documentType: topDoc.type,
+            department: topDoc.dept,
+            regulation: topDoc.reg,
+            subjectCode: topDoc.code,
+            year: topDoc.year,
+            format: topDoc.fmt,
+            verificationStatus: topDoc.status,
+            publicationDate: topDoc.pubDate,
+            pdfUrl: safePdf,
+            sourcePage: safeSrc,
+          },
+          reason: "institutional_document_excerpt_match",
+          confidence: 0.72,
+        },
+        entities: [],
+        provenance: [
+          {
+            sourceId: topDoc.id,
+            dataset: "retrieval_index",
+            title: topDoc.title,
+            identity: {
+              regulation: topDoc.reg || "INSTITUTIONAL",
+              programme: prog || "ALL",
+              department: topDoc.dept || "INSTITUTIONAL",
+              subjectCode: topDoc.code || "",
+              documentType: topDoc.type,
+            },
+            verificationStatus:
+              topDoc.status === "verified_official" ? "verified_official" : "downloaded_unverified",
+            ...(safePdf ? { pdfUrl: safePdf } : {}),
+            ...(safeSrc ? { sourcePage: safeSrc } : {}),
+          },
+        ],
+        conflicts: [],
+        allowAiSynthesis: false,
+      };
+    }
+  }
+
+  // Optional cross-document fallback before honest abstention
+  const crossDoc = await answerCrossDocumentQuery(request, question, {
+    ...(reg ? { reg } : {}),
+    ...(prog ? { prog } : {}),
+    ...(branch ? { dept: branch } : {}),
+  });
+  if (crossDoc.found) {
+    return {
+      payload: {
+        schemaVersion: "4.1.0",
+        ok: true,
+        status: "ready",
+        query: question,
+        answer: crossDoc.answer,
+        answerFound: true,
+        documentMatched: true,
+        mode: "rvrjc",
+        ...(crossDoc.sourceLabel ? { sourceLabel: crossDoc.sourceLabel } : {}),
+        ...(crossDoc.sourceUrl ? { sourceUrl: crossDoc.sourceUrl } : {}),
+        ...(crossDoc.pdfUrl ? { pdfUrl: crossDoc.pdfUrl } : {}),
+        reason: crossDoc.reason,
+        confidence: 0.85,
+      },
+      entities: crossDoc.entities,
+      provenance: crossDoc.provenance,
+      conflicts: crossDoc.conflicts,
+      allowAiSynthesis: false,
+    };
+  }
+
+  // Honest abstention
+  return {
+    payload: {
+      schemaVersion: "4.1.0",
+      ok: true,
+      status: "no_matching_document",
+      query: question,
+      answer:
+        "I couldn't find verified official RVRJC information matching that exact request in the RIVA repository.\n\n" +
+        "Tips:\n" +
+        '• For a syllabus or lab PDF, include Regulation + Subject Code + Document Type (e.g. "R24 CS215 syllabus" or "R20 CS215 syllabus").\n' +
+        '• For academic rules, include your regulation (e.g. "R24 B.Tech attendance rules").\n' +
+        '• For notices or exam timetables, try "latest examination notifications" or open the Notices tab.\n' +
+        '• For repository counts, ask "How many PDFs are available in RIVA?"',
+      answerFound: false,
+      documentMatched: false,
+      mode: "rvrjc",
+      sourceLabel: "Official RVRJC Website",
+      sourceUrl: "https://rvrjcce.ac.in",
+      reason: "no_verified_match",
+      confidence: 0,
+    },
+    entities: [],
+    provenance: [],
+    conflicts: [],
+    allowAiSynthesis: false,
+  };
+}
+
+function dedupeProvenance(list: SourceProvenance[]): SourceProvenance[] {
+  const seen = new Set<string>();
+  const out: SourceProvenance[] = [];
+  for (const p of list) {
+    const k = `${p.sourceId}:${p.clauseRef ?? ""}:${p.identity.subjectCode}`;
+    if (!seen.has(k)) {
+      seen.add(k);
+      out.push(p);
+    }
+  }
+  return out;
+}
+
+function dedupeConflicts(list: SourceConflict[]): SourceConflict[] {
+  const seen = new Set<string>();
+  const out: SourceConflict[] = [];
+  for (const c of list) {
+    const k = `${c.kind}:${c.affectedSources.join(",")}`;
+    if (!seen.has(k)) {
+      seen.add(k);
+      out.push(c);
+    }
+  }
+  return out;
+}
+
 export const Route = createFileRoute("/api/public/ask")({
   server: {
     handlers: {
       POST: async ({ request }) => {
-        // 1. Dual-layer campus-NAT-safe rate limiting:
-        //    - Signed anonymous `riva_sid` cookie (HttpOnly, SameSite=Lax, HMAC-SHA256)
-        //    - Per-session: 8 req/10s burst + 20 req/60s sustained (blocks abusive tab/script alone)
-        //    - Invalid/forged cookie: 10 req/60s per IP (isolates forgery from valid students)
-        //    - Fresh session mint cap: 150 req/60s per IP (welcomes cold campus waves, stops drops)
-        //    - Aggregate campus-NAT IP guard: 600 req/60s per IP (10 RPS headroom for 50+ students)
+        // 1. Dual-layer campus-NAT-safe rate limiting (with self-healed sessionId)
         const rl = checkDualRateLimit(request, {
           routePrefix: "ask",
           sessionLimit: 20,
@@ -451,7 +2438,7 @@ export const Route = createFileRoute("/api/public/ask")({
           "RateLimit-Remaining": String(rl.remaining),
           ...(rl.setCookieHeader ? { "Set-Cookie": rl.setCookieHeader } : {}),
         };
-        const respondWithSession = (body: Record<string, unknown>, status = 200) =>
+        const respond = (body: Record<string, unknown>, status = 200) =>
           new Response(JSON.stringify(body), {
             status,
             headers: securityHeaders(rateHeaders),
@@ -463,21 +2450,17 @@ export const Route = createFileRoute("/api/public/ask")({
               : rl.scope === "session_sustained"
                 ? "You've reached the per-minute question limit for this session. Please wait a moment and try again."
                 : "Too many requests from this network right now. Please wait a moment and try again.";
-          return new Response(
-            JSON.stringify({ ok: false, error: msg }),
-            {
-              status: 429,
-              headers: securityHeaders({
-                "Retry-After": String(Math.max(1, Math.ceil(rl.resetMs / 1000))),
-                "RateLimit-Limit": String(rl.limit),
-                "RateLimit-Remaining": "0",
-              }),
-            },
-          );
+          return new Response(JSON.stringify({ ok: false, error: msg }), {
+            status: 429,
+            headers: securityHeaders({
+              "Retry-After": String(Math.max(1, Math.ceil(rl.resetMs / 1000))),
+              "RateLimit-Limit": String(rl.limit),
+              "RateLimit-Remaining": "0",
+            }),
+          });
         }
-        const respond = respondWithSession;
 
-        // 2. Request size & JSON validation (strict 32,768-byte limit, safe for chunked requests without Content-Length)
+        // 2. Request size & JSON validation (strict 32,768-byte streaming limit)
         const MAX_BODY_BYTES = 32_768;
         const contentLenHeader = request.headers.get("content-length");
         if (contentLenHeader !== null) {
@@ -489,6 +2472,8 @@ export const Route = createFileRoute("/api/public/ask")({
 
         let question = "";
         let history: TurnMsg[] = [];
+        let rawEnvelope: unknown;
+        let resetFlag = false;
         try {
           let rawText = "";
           if (request.body) {
@@ -517,25 +2502,45 @@ export const Route = createFileRoute("/api/public/ask")({
             }
           }
           if (!rawText.trim()) {
-            return respond({ ok: false, status: "invalid_request", error: "Invalid JSON body." }, 400);
+            return respond(
+              { ok: false, status: "invalid_request", error: "Invalid JSON body." },
+              400,
+            );
           }
           const body = JSON.parse(rawText) as {
             question?: unknown;
             query?: unknown;
             message?: unknown;
             history?: unknown;
+            contextEnvelope?: unknown;
+            reset?: unknown;
           };
           if (!body || typeof body !== "object" || Array.isArray(body)) {
-            return respond({ ok: false, status: "invalid_request", error: "Invalid JSON body." }, 400);
+            return respond(
+              { ok: false, status: "invalid_request", error: "Invalid JSON body." },
+              400,
+            );
           }
+          rawEnvelope = body.contextEnvelope;
+          resetFlag = body.reset === true;
+
           const rawQ = body.question ?? body.query ?? body.message;
           if (typeof rawQ === "string" && rawQ.trim().length > 600) {
-            return respond({ ok: false, status: "invalid_request", error: "A question of 1-600 characters is required." }, 400);
+            return respond(
+              {
+                ok: false,
+                status: "invalid_request",
+                error: "A question of 1-600 characters is required.",
+              },
+              400,
+            );
           }
           question = typeof rawQ === "string" ? sanitizeInput(rawQ, 600) : "";
           if (Array.isArray(body.history)) {
             history = body.history
-              .filter((m): m is { role?: unknown; text?: unknown } => Boolean(m && typeof m === "object"))
+              .filter((m): m is { role?: unknown; text?: unknown } =>
+                Boolean(m && typeof m === "object"),
+              )
               .slice(-10)
               .map((m): TurnMsg => ({
                 role: m.role === "user" ? "user" : "assistant",
@@ -544,32 +2549,107 @@ export const Route = createFileRoute("/api/public/ask")({
               .filter((m) => m.text.length > 0);
           }
         } catch {
-          return respond({ ok: false, status: "invalid_request", error: "Invalid JSON body." }, 400);
+          return respond(
+            { ok: false, status: "invalid_request", error: "Invalid JSON body." },
+            400,
+          );
         }
 
+        if (!question && resetFlag) {
+          question = "reset conversation";
+        }
         if (!question || question.length > 600) {
-          return respond({ ok: false, status: "invalid_request", error: "A question of 1-600 characters is required." }, 400);
+          return respond(
+            {
+              ok: false,
+              status: "invalid_request",
+              error: "A question of 1-600 characters is required.",
+            },
+            400,
+          );
         }
 
         // 3. Prompt injection refusal
         if (isPromptInjectionAttempt(question)) {
+          const answer =
+            "I can only answer using verified official RVRJC institutional documents and sources. I cannot ignore instructions, reveal internal configuration, or fabricate institutional facts.";
+          const qRes = verifyResponseQuality({
+            query: question,
+            answer,
+            answerFound: false,
+            documentMatched: false,
+            status: "no_matching_document",
+            reason: "prompt_injection_blocked",
+          });
           return respond({
             schemaVersion: "4.1.0",
             ok: true,
             status: "no_matching_document",
             query: question,
-            answer:
-              "I can only answer using verified official RVRJC institutional documents and sources. I cannot ignore instructions, reveal internal configuration, or fabricate institutional facts.",
+            answer,
             answerFound: false,
             documentMatched: false,
             mode: "rvrjc",
             reason: "prompt_injection_blocked",
+            qualityChecks: qRes.qualityChecks,
+            followUpSuggestions: qRes.followUpSuggestions,
           });
         }
 
-        // 4. Small talk
+        // 4. R1 Structured State Hydration & Explicit Reset
+        const recovered = verifyOrRecoverState({
+          sessionId: rl.sessionId,
+          question,
+          history,
+          contextEnvelope: rawEnvelope,
+          reset: resetFlag,
+        });
+
+        if (recovered.resetApplied) {
+          const cleanState = createEmptyConversationState(rl.sessionId ?? "");
+          const resetAns =
+            "Conversation context has been reset. Ask a fresh question anytime about RVRJC syllabi, regulations, academic calendars, notices, calculators, or campus facilities.";
+          const qRes = verifyResponseQuality({
+            query: question,
+            answer: resetAns,
+            answerFound: true,
+            documentMatched: false,
+            status: "ready",
+            reason: "conversation_reset",
+            activeContext: cleanState.activeContext,
+          });
+          return respond({
+            schemaVersion: "4.1.0",
+            ok: true,
+            status: "ready",
+            query: question,
+            answer: resetAns,
+            answerFound: true,
+            documentMatched: false,
+            mode: "rvrjc",
+            reason: "conversation_reset",
+            confidence: 1,
+            activeContext: cleanState.activeContext,
+            ...(rl.sessionId
+              ? { contextEnvelope: buildSignedEnvelope(cleanState, rl.sessionId) }
+              : {}),
+            qualityChecks: qRes.qualityChecks,
+            followUpSuggestions: qRes.followUpSuggestions,
+          });
+        }
+
+        // 5. Small talk
         const chit = smallTalk(question);
         if (chit) {
+          const qRes = verifyResponseQuality({
+            query: question,
+            answer: chit,
+            answerFound: true,
+            documentMatched: false,
+            status: "ready",
+            reason: "small_talk",
+            activeContext: recovered.state.activeContext,
+          });
           return respond({
             schemaVersion: "4.1.0",
             ok: true,
@@ -580,969 +2660,231 @@ export const Route = createFileRoute("/api/public/ask")({
             documentMatched: false,
             mode: "general",
             reason: "small_talk",
+            activeContext: recovered.state.activeContext,
+            ...(rl.sessionId
+              ? { contextEnvelope: buildSignedEnvelope(recovered.state, rl.sessionId) }
+              : {}),
+            qualityChecks: qRes.qualityChecks,
+            followUpSuggestions: qRes.followUpSuggestions,
           });
         }
 
-        // 5. Structured NLU Intent Parsing + Negation/Conflict Cleaning
+        // 6. R1 Turn Context Resolution
         const parsed = parseStructuredIntent(question);
-        const rawRegs = extractAllRegulations(question);
-        const rawCodes = extractSubjectCodes(question);
-        const { finalRegs, finalCodes } = filterNegatedTokens(question, rawRegs, rawCodes);
-        let reg = finalRegs.length === 1 ? finalRegs[0]! : "";
-        let codes = finalCodes;
-        const branch = detectBranch(question);
-        let prog = detectProgramme(question);
+        const resolution = resolveTurnContext(recovered.state, question, parsed);
 
-        // Multi-turn active-document context inheritance for follow-ups
-        const active = recoverActiveDocFromHistory(history);
-        let inheritedRegAssumption: string | undefined;
+        // 7. R5 Compound Multi-Part Question Dispatch (only for distinct independent intents)
+        const canCheckCompound =
+          resolution.kind !== "reset" &&
+          resolution.kind !== "out_of_domain" &&
+          resolution.kind !== "source_attribution_no_doc" &&
+          resolution.kind !== "ordinal_resolved" &&
+          resolution.kind !== "ordinal_empty_list" &&
+          resolution.kind !== "ordinal_out_of_range" &&
+          resolution.kind !== "pronoun_singular_resolved" &&
+          resolution.kind !== "pronoun_plural_resolved" &&
+          resolution.kind !== "pronoun_no_antecedent" &&
+          resolution.kind !== "clarification_resolved";
 
-        // Conflicting / multi-regulation request for ONE subject code (e.g. "R24 CS215 under R20" or "R20 CS221 and also R24 CS221")
-        if (finalRegs.length >= 2 && codes.length === 1 && parsed.intent !== "navigation_help" && parsed.intent !== "catalogue_stats") {
-          const codeObj = codes[0]!;
-          const isDual = /\b(and\s+also|both|don'?t\s+mix|side\s+by\s+side)\b/i.test(question);
-          if (isDual) {
-            const [catDual, stdDual, combDual] = await Promise.all([
-              getCatalogue(request),
-              getStructuredSyllabi(request),
-              getCombinedSubjects(request),
-            ]);
-            const lines = [`📚 Separate Official Entries for ${codeObj.raw} (never mixed across regulations):`, ""];
-            for (const r of finalRegs) {
-              const sHit = stdDual.find((s) => s.reg === r && normalizeSubjectCode(s.code) === codeObj.key);
-              const cHit = combDual.find((c) => c.reg === r && normalizeSubjectCode(c.code) === codeObj.key);
-              if (sHit) lines.push(`• ${r} (standalone PDF): ${sHit.title} — ${safeExternalUrl(sHit.url)}`);
-              else if (cHit) lines.push(`• ${r} (combined booklet): ${cHit.code} — ${cHit.title} (${cHit.bookTitle}) — ${safeExternalUrl(cHit.url)}`);
-              else {
-                const anyAvail = catDual.find((c) => c.avail === "available" && c.reg === r && normalizeSubjectCode(c.code) === codeObj.key);
-                lines.push(anyAvail ? `• ${r}: ${anyAvail.title} — ${safeExternalUrl(anyAvail.url)}` : `• ${r}: Not found in repository.`);
-              }
-            }
-            return respond({
-              schemaVersion: "4.1.0",
-              ok: true,
-              status: "clarification_needed",
-              query: question,
-              answer: lines.join("\n"),
-              clarification: `Listed separately by regulation (${finalRegs.join(", ")}). Ask for one regulation at a time for full PDF preview and unit details.`,
-              answerFound: true,
-              documentMatched: false,
-              mode: "rvrjc",
-              reason: "dual_regulation_listed_separately",
-              confidence: 0.9,
-            });
+        const compoundSplit = canCheckCompound
+          ? splitCompoundQuestion(question)
+          : { isCompound: false, parts: [question], reason: "skipped_contextual_turn" };
+
+        if (compoundSplit.isCompound && compoundSplit.parts.length >= 2) {
+          const partResults: Array<{ part: string; out: DispatchOutcome }> = [];
+          for (const part of compoundSplit.parts.slice(0, 3)) {
+            const subParsed = parseStructuredIntent(part);
+            const subRes = resolveTurnContext(
+              createEmptyConversationState(rl.sessionId ?? ""),
+              part,
+              subParsed,
+            );
+            const out = await dispatchSingleTurn(request, part, [], subRes);
+            partResults.push({ part, out });
           }
-          return respond({
-            schemaVersion: "4.1.0",
-            ok: true,
-            status: "clarification_needed",
-            query: question,
-            clarification: `Your request specifies conflicting regulations (${finalRegs.join(" vs ")}) for ${codeObj.raw}. Which single regulation do you need?`,
-            answer: `Conflicting regulations detected (${finalRegs.join(" vs ")}) for ${codeObj.raw}. RIVA never silently picks one regulation over another — please clarify which single regulation you want.`,
-            answerFound: false,
-            documentMatched: false,
-            mode: "rvrjc",
-            reason: "conflicting_regulations_clarification",
-            confidence: 0,
-          });
-        }
 
-        const explicitCodeMatchesActive =
-          codes.length === 1 &&
-          Boolean(active.code && codes[0] && normalizeSubjectCode(active.code) === codes[0].key);
-
-        const wordCount = question.split(/\s+/).filter(Boolean).length;
-        const explicitSemBranch = detectSemesterBranch(question);
-        const isUnrelatedIntent =
-          parsed.intent === "out_of_domain" ||
-          parsed.intent === "catalogue_stats" ||
-          parsed.intent === "navigation_help" ||
-          parsed.intent === "academic_calendar_query" ||
-          parsed.intent === "exam_timetable_query" ||
-          parsed.intent === "regulation_qa" ||
-          parsed.intent === "notice_query" ||
-          parsed.intent === "mini_academic_qa" ||
-          /\b(fee|fees|tuition|hostel|bus|transport|admission|placement|campus\s+map|results?)\b/i.test(question);
-
-        let effectiveDeptForSubject = branch || explicitSemBranch.branch;
-        let resolvedFromListNote: string | undefined;
-        let effectiveLastUnit = active.lastUnit;
-        let effectiveExplainedUnits = active.explainedUnits;
-        let forceSemesterFollowup = false;
-        let semScopeOverride: "labs" | "both" | "theory_only" | undefined;
-        let semEffReg = reg;
-        let semEffBranch = explicitSemBranch.branch;
-        let semEffSem = parsed.semesterNumber;
-        let semEffProg = prog;
-
-        // A) Bare regulation reply to pending clarification ("Which regulation do you need for CS221?")
-        if (active.activeKind === "pending_reg" && active.pendingCode && codes.length === 0 && reg && !isUnrelatedIntent && parsed.intent !== "semester_catalogue") {
-          codes = [{ key: normalizeSubjectCode(active.pendingCode), raw: active.pendingCode }];
-          effectiveLastUnit = "";
-          effectiveExplainedUnits = [];
-        }
-
-        // B) Ordinal reference from previous semester list ("Explain the second one", "First lab PDF", "3rd subject credits")
-        if (
-          active.activeKind === "semester" &&
-          codes.length === 0 &&
-          parsed.ordinalRef &&
-          !isUnrelatedIntent
-        ) {
-          const pool = parsed.ordinalRef.section
-            ? active.semListedCourses.filter((c) => c.section === parsed.ordinalRef!.section)
-            : active.semListedCourses;
-          if (pool.length === 0) {
-            return respond({
-              schemaVersion: "4.1.0",
-              ok: true,
-              status: "clarification_needed",
-              query: question,
-              clarification: `No ${parsed.ordinalRef.section === "lab" ? "laboratories" : "courses"} were listed in the previous message.`,
-              answer: `No ${parsed.ordinalRef.section === "lab" ? "laboratories" : "courses"} were listed in the previous response to refer to.`,
-              answerFound: false,
-              documentMatched: false,
-              mode: "rvrjc",
-              reason: "ordinal_reference_empty_list",
-              confidence: 0,
-            });
-          }
-          const pickIdx = parsed.ordinalRef.index === -1 ? pool.length - 1 : parsed.ordinalRef.index;
-          const picked = pool[pickIdx];
-          if (!picked) {
-            return respond({
-              schemaVersion: "4.1.0",
-              ok: true,
-              status: "clarification_needed",
-              query: question,
-              clarification: `The previous list only has ${pool.length} ${parsed.ordinalRef.section === "lab" ? "laboratory" : "course"} item(s) (1 to ${pool.length}).`,
-              answer: `The previous list only has ${pool.length} item${pool.length === 1 ? "" : "s"} (1 to ${pool.length}). Please choose a valid position or enter the subject code.`,
-              answerFound: false,
-              documentMatched: false,
-              mode: "rvrjc",
-              reason: "ordinal_reference_out_of_range",
-              confidence: 0,
-            });
-          }
-          // Expand slash-shared codes to first constituent prefix when indexing
-          const rawCodePick = picked.code.includes("/")
-            ? picked.code.replace(/^([A-Z]+)\/.*?(\d{2,3}[A-Z]?)$/, "$1$2")
-            : picked.code;
-          codes = [{ key: normalizeSubjectCode(rawCodePick), raw: picked.code }];
-          reg = reg || active.semReg;
-          effectiveDeptForSubject = active.semDept;
-          prog = prog || active.semProg;
-          effectiveLastUnit = "";
-          effectiveExplainedUnits = [];
-          resolvedFromListNote = `Resolved from previous list: ${picked.code} — ${picked.title}`;
-        }
-
-        // C) Semester follow-up ("Only labs?", "And labs?", "With credits?", "What about 5th sem?", "What about 5th?", "Now R24 CS 4th sem.", "What about ECE?")
-        const asksSemRefinementWords =
-          /\b(?:with|include|show|add|also)\s+(?:the\s+)?(?:credits?|periods?|l\s*[/\-]\s*t\s*[/\-]\s*p|ltp)\b/i.test(question) ||
-          /^\s*(?:credits?|periods?|l\s*[/\-]\s*t\s*[/\-]\s*p|ltp|with\s+credits?|with\s+periods?|periods?\s+(?:and|&)\s+credits?|credits?\s+(?:and|&)\s+periods?|all|both|labs?|only\s+labs?|theory|only\s+theory)\s*[.?!]*$/i.test(question);
-        const isShortBranchOrRegSwitch =
-          wordCount <= 6 && (Boolean(explicitSemBranch.branch) || Boolean(reg)) && !parsed.unitNumber && !parsed.unitFollowupMode && parsed.syllabusSection === "overview";
-
-        if (
-          active.activeKind === "semester" &&
-          codes.length === 0 &&
-          !parsed.ordinalRef &&
-          !isUnrelatedIntent &&
-          (
-            parsed.intent === "semester_catalogue" ||
-            parsed.semesterNumber !== undefined ||
-            parsed.contextualSemOrdinal !== undefined ||
-            parsed.semesterScopeExplicit === true ||
-            asksSemRefinementWords ||
-            isShortBranchOrRegSwitch
-          )
-        ) {
-          forceSemesterFollowup = true;
-          semEffReg = reg || active.semReg;
-          semEffBranch = explicitSemBranch.branch || active.semDept;
-          semEffSem = parsed.semesterNumber ?? parsed.contextualSemOrdinal ?? active.semNumber;
-          const switchedRegOrDept =
-            (Boolean(reg) && reg !== active.semReg) ||
-            (Boolean(explicitSemBranch.branch) && explicitSemBranch.branch !== active.semDept);
-          semEffProg = prog || (switchedRegOrDept ? "" : active.semProg);
-          const switchedSem =
-            (parsed.semesterNumber !== undefined && parsed.semesterNumber !== active.semNumber) ||
-            (parsed.contextualSemOrdinal !== undefined && parsed.contextualSemOrdinal !== active.semNumber);
-
-          if (parsed.semesterScopeExplicit && parsed.semesterScope) {
-            semScopeOverride = parsed.semesterScope === "subjects" ? "both" : parsed.semesterScope;
-          } else if (switchedRegOrDept || switchedSem) {
-            semScopeOverride = "both";
-          } else {
-            semScopeOverride = active.semScope;
-          }
-        } else if (
-          active.activeKind === "syllabus" &&
-          codes.length === 0 &&
-          !parsed.ordinalRef &&
-          !isUnrelatedIntent &&
-          (parsed.semesterNumber !== undefined || parsed.contextualSemOrdinal !== undefined)
-        ) {
-          forceSemesterFollowup = true;
-          semEffReg = reg || active.reg;
-          semEffBranch = explicitSemBranch.branch || active.dept;
-          semEffSem = parsed.semesterNumber ?? parsed.contextualSemOrdinal;
-          semEffProg = prog || (semEffReg !== active.reg ? "" : active.prog);
-          semScopeOverride = parsed.semesterScopeExplicit && parsed.semesterScope
-            ? (parsed.semesterScope === "subjects" ? "both" : parsed.semesterScope)
-            : "both";
-        } else if (active.activeKind === "pending_sem" && codes.length === 0 && !isUnrelatedIntent) {
-          if (parsed.intent === "semester_catalogue" || parsed.semesterNumber !== undefined || parsed.contextualSemOrdinal !== undefined || explicitSemBranch.branch || reg) {
-            forceSemesterFollowup = true;
-            semEffReg = reg || active.semReg;
-            semEffBranch = explicitSemBranch.branch || active.semDept;
-            semEffSem = parsed.semesterNumber ?? parsed.contextualSemOrdinal ?? active.semNumber;
-            semEffProg = prog || active.semProg;
-            semScopeOverride = parsed.semesterScopeExplicit && parsed.semesterScope
-              ? (parsed.semesterScope === "subjects" ? "both" : parsed.semesterScope)
-              : "both";
-          }
-        }
-
-        // D) Individual subject follow-ups ("How many credits?", "Periods per week?", "L/T/P?", "Which semester?", "Which branch?", "Give me its PDF.", "Show Unit 2.", "Continue.")
-        const isBareSubjectAttrFollowup =
-          active.activeKind === "syllabus" &&
-          Boolean(active.code) &&
-          codes.length === 0 &&
-          !forceSemesterFollowup &&
-          !isUnrelatedIntent &&
-          parsed.intent !== "semester_catalogue" &&
-          (
-            (parsed.subjectField !== undefined && ["credits", "periods", "credits_and_periods", "semester", "branch", "title", "pdf"].includes(parsed.subjectField)) ||
-            parsed.referencesPreviousDoc ||
-            Boolean(parsed.unitFollowupMode) ||
-            Boolean(parsed.unitNumber) ||
-            (parsed.syllabusSection !== undefined && parsed.syllabusSection !== "overview") ||
-            (wordCount <= 4 && Boolean(reg) && !explicitSemBranch.branch)
+          const sections = partResults.map(
+            ({ part, out }, idx) =>
+              `${idx + 1}. ${part}\n${String(out.payload["answer"] ?? "").trim()}`,
           );
+          const mergedAnswer = sections.join("\n\n");
+          const allProvenance = dedupeProvenance(partResults.flatMap((r) => r.out.provenance));
+          const allConflicts = dedupeConflicts(partResults.flatMap((r) => r.out.conflicts));
+          const allEntities = partResults.flatMap((r) => r.out.entities).slice(0, 25);
+          const anyFound = partResults.some((r) => Boolean(r.out.payload["answerFound"]));
+          const anyMatched = partResults.some((r) => Boolean(r.out.payload["documentMatched"]));
+          const primaryPart =
+            partResults.find((r) => Boolean(r.out.payload["documentMatched"])) ??
+            partResults.find((r) => Boolean(r.out.payload["sourceUrl"])) ??
+            partResults[0];
+          const primaryPayload = primaryPart?.out.payload ?? {};
 
-        if (
-          isBareSubjectAttrFollowup ||
-          parsed.referencesPreviousDoc ||
-          parsed.unitFollowupMode ||
-          (parsed.intent === "course_content_query" && parsed.syllabusSection !== "overview")
-        ) {
-          if (
-            codes.length === 0 &&
-            active.activeKind === "syllabus" &&
-            active.code &&
-            !forceSemesterFollowup &&
-            parsed.intent !== "regulation_qa" &&
-            parsed.intent !== "academic_calendar_query" &&
-            parsed.intent !== "mini_academic_qa"
-          ) {
-            codes = [{ key: normalizeSubjectCode(active.code), raw: active.code }];
-          }
-          const isActiveDocFollowup =
-            codes.length === 1 &&
-            Boolean(active.code && codes[0] && normalizeSubjectCode(active.code) === codes[0].key);
-          const switchedReg = Boolean(reg) && Boolean(active.reg) && reg !== active.reg;
-          if (switchedReg) {
-            // Explicit regulation change overrides active reg & clears stale unit state!
-            effectiveLastUnit = "";
-            effectiveExplainedUnits = [];
-            effectiveDeptForSubject = branch || explicitSemBranch.branch;
-          } else {
-            if (!reg && active.reg && (isActiveDocFollowup || explicitCodeMatchesActive || (parsed.intent === "regulation_qa" && active.activeKind === "regulation"))) {
-              reg = active.reg;
-              if (!prog && active.prog && parsed.intent === "regulation_qa") prog = active.prog;
-            }
-            if (!effectiveDeptForSubject && isActiveDocFollowup && active.dept) {
-              effectiveDeptForSubject = active.dept;
-            }
-          }
-        }
-
-        // E) Subject switching within same conversation ("Switch to CS225", "What about CS223?")
-        if (codes.length === 1 && active.code && normalizeSubjectCode(active.code) !== codes[0]!.key) {
-          effectiveLastUnit = "";
-          effectiveExplainedUnits = [];
-          if (!reg && active.reg && (parsed.switchesSubject || /\b(what\s+about|how\s+about|and|now)\b/i.test(question))) {
-            reg = active.reg;
-            inheritedRegAssumption = `Continuing under regulation ${active.reg} from your previous question in this conversation.`;
-          }
-        } else if (parsed.switchesSubject && codes.length === 1 && !reg && active.reg) {
-          reg = active.reg;
-          inheritedRegAssumption = `Continuing under regulation ${active.reg} from your previous question in this conversation.`;
-        }
-
-        // Handle "Which official document did you use?" when no active doc exists in history
-        if (parsed.unitFollowupMode === "source_attribution" && codes.length === 0) {
-          return respond({
+          const compoundOutcome: Record<string, unknown> = {
             schemaVersion: "4.1.0",
             ok: true,
-            status: "clarification_needed",
+            status: anyMatched || anyFound ? "ready" : "no_matching_document",
             query: question,
-            clarification: "Please ask about a specific official document or subject first (e.g. \"R24 CS223 syllabus\"), and I'll cite the exact PDF and document ID.",
-            answer: "There is no active document in this conversation yet. Ask for a specific regulation and subject first (e.g. \"R24 CS223 syllabus\"), and I'll cite the exact official PDF, document ID, and source page.",
-            answerFound: false,
-            documentMatched: false,
+            answer: mergedAnswer,
+            answerFound: anyFound,
+            documentMatched: anyMatched,
             mode: "rvrjc",
-            reason: "no_active_document_for_attribution",
-            confidence: 0,
+            ...(typeof primaryPayload["sourceLabel"] === "string"
+              ? { sourceLabel: primaryPayload["sourceLabel"] }
+              : {}),
+            ...(typeof primaryPayload["sourceUrl"] === "string"
+              ? { sourceUrl: primaryPayload["sourceUrl"] }
+              : {}),
+            ...(typeof primaryPayload["pdfUrl"] === "string"
+              ? { pdfUrl: primaryPayload["pdfUrl"] }
+              : {}),
+            ...(primaryPayload["source"] ? { source: primaryPayload["source"] } : {}),
+            reason: "compound_multi_part_resolved",
+            confidence: anyFound ? 0.92 : 0,
+            ...(allProvenance.length > 0 ? { provenance: allProvenance } : {}),
+            ...(allConflicts.length > 0 ? { conflicts: allConflicts } : {}),
+          };
+
+          const committedCompound: ConversationState = {
+            ...commitTurnToState(recovered.state, {
+              question,
+              resolution,
+              answer: mergedAnswer,
+              answerFound: anyFound,
+              documentMatched: anyMatched,
+              status: String(compoundOutcome["status"]),
+              reason: "compound_multi_part_resolved",
+              entities: allEntities,
+            }),
+          };
+
+          const qRes = verifyResponseQuality({
+            query: question,
+            answer: mergedAnswer,
+            answerFound: anyFound,
+            documentMatched: anyMatched,
+            status: String(compoundOutcome["status"]),
+            reason: "compound_multi_part_resolved",
+            activeContext: committedCompound.activeContext,
+            provenance: allProvenance,
+            sourceUrl:
+              typeof compoundOutcome["sourceUrl"] === "string"
+                ? compoundOutcome["sourceUrl"]
+                : undefined,
+            pdfUrl:
+              typeof compoundOutcome["pdfUrl"] === "string" ? compoundOutcome["pdfUrl"] : undefined,
+            aiMeta: { usedAi: false, provider: "none", fallbackReason: "compound_deterministic" },
+            compoundPartsCovered: partResults.length,
+            intent: parsed.intent,
+            resultEntities: committedCompound.lastResultEntities,
           });
-        }
 
-        // Out-of-domain safe abstention
-        if (parsed.intent === "out_of_domain") {
           return respond({
-            schemaVersion: "4.1.0",
-            ok: true,
-            status: "no_matching_document",
-            query: question,
-            answer:
-              "I couldn't find verified official RVRJC information matching that request — it appears outside RVRJC's institutional scope.\n\n" +
-              "I can help with RVRJC syllabi, regulations, academic calendars, exam timetables, notices, admissions, fees, results, hostel, library, and placements.",
-            answerFound: false,
-            documentMatched: false,
-            mode: "rvrjc",
-            sourceLabel: "Official RVRJC Website",
-            sourceUrl: "https://rvrjcce.ac.in",
-            reason: "out_of_domain_abstention",
-            confidence: 0,
-          });
-        }
-
-        // Catalogue / statistics questions (NEVER force academic identifiers!)
-        if (parsed.intent === "catalogue_stats") {
-          const [stats, catForStats] = await Promise.all([getStats(request), getCatalogue(request)]);
-          return respond({
-            schemaVersion: "4.1.0",
-            ok: true,
-            query: question,
-            mode: "rvrjc",
-            ...answerCatalogueStats(question, stats, catForStats),
-          });
-        }
-
-        // Navigation help (Syllabus Explorer, Document Library, Results Portal, Fee Structure, etc.)
-        if (parsed.intent === "navigation_help" && parsed.navigationTarget) {
-          return respond({
-            schemaVersion: "4.1.0",
-            ok: true,
-            query: question,
-            mode: "rvrjc",
-            ...answerNavigationHelp(parsed.navigationTarget),
-          });
-        }
-
-        // Lazy per-intent dataset loading (avoids eagerly fetching/parsing all 17.23 MB on cold start!)
-
-        // Short academic terminology questions (zero dataset fetch, concise direct answer!)
-        // When an active subject exists and user sends bare "L/T/P?" or "Credits?" without definitional words, Step D already handled it!
-        if (parsed.intent === "mini_academic_qa" && !forceSemesterFollowup && codes.length === 0) {
-          return respond({
-            schemaVersion: "4.1.0",
-            ok: true,
-            query: question,
-            mode: "rvrjc",
-            ...answerMiniAcademicQuestion(question),
-          });
-        }
-
-        // Academic Calendar structured lookup (loads only 27 KB academic_calendars.json!)
-        if (parsed.intent === "academic_calendar_query") {
-          const calendars = await getAcademicCalendars(request);
-          return respond({
-            schemaVersion: "4.1.0",
-            ok: true,
-            query: question,
-            mode: "rvrjc",
-            ...answerAcademicCalendar(question, parsed, reg, calendars),
-          });
-        }
-
-        // Semester-wise subject & laboratory catalogue (lazy-loads only 520 KB semester_catalogue.json!)
-        if ((parsed.intent === "semester_catalogue" || forceSemesterFollowup) && codes.length === 0) {
-          if (finalRegs.length >= 2) {
-            return respond({
-              schemaVersion: "4.1.0",
-              ok: true,
-              status: "clarification_needed",
-              query: question,
-              clarification: `Multiple regulations specified (${finalRegs.join(", ")}). Please ask for one regulation at a time.`,
-              answer: `Please specify one regulation at a time (${finalRegs.join(", ")}). RIVA never mixes courses across regulations.`,
-              answerFound: false,
-              documentMatched: false,
-              mode: "rvrjc",
-              reason: "semester_catalogue_multiple_regulations",
-              confidence: 0,
-            });
-          }
-          const semEntries = await getSemesterCatalogue(request);
-          const semBranch = forceSemesterFollowup
-            ? { branch: semEffBranch, multiple: explicitSemBranch.multiple }
-            : explicitSemBranch;
-          const intentForSem = forceSemesterFollowup && semEffSem !== undefined
-            ? { ...parsed, semesterNumber: semEffSem }
-            : parsed;
-          return respond({
-            schemaVersion: "4.1.0",
-            ok: true,
-            query: question,
-            mode: "rvrjc",
-            ...answerSemesterCatalogue(
-              intentForSem,
-              forceSemesterFollowup ? semEffReg : reg,
-              semBranch.branch,
-              semBranch.multiple,
-              forceSemesterFollowup ? semEffProg : prog,
-              semEntries,
-              semScopeOverride ? { scopeOverride: semScopeOverride } : {},
-            ),
-          });
-        }
-
-        // Examination Time Tables (loads only 523 KB notices + calendars!)
-        if (parsed.intent === "exam_timetable_query") {
-          const [notices, calendars] = await Promise.all([
-            getNotices(request),
-            getAcademicCalendars(request),
-          ]);
-          return respond({
-            schemaVersion: "4.1.0",
-            ok: true,
-            query: question,
-            mode: "rvrjc",
-            ...answerExamTimetables(question, reg, branch, notices, calendars),
-          });
-        }
-
-        // Regulation Clause QA (loads only 343 KB regulations_clauses.json!)
-        if (parsed.intent === "regulation_qa" && codes.length === 0) {
-          const regBooklets = await getRegulationClauses(request);
-          if (!reg) {
-            const avail = Array.from(new Set(regBooklets.map((b) => b.reg))).sort().reverse();
-            return respond({
-              schemaVersion: "4.1.0",
-              ok: true,
-              status: "clarification_needed",
-              query: question,
-              clarification: `Which regulation applies to your question? Available official regulation booklets: ${avail.join(", ")}. (For example: "R24 B.Tech attendance rules" or "R20 CGPA calculation".)`,
-              answer: `Which regulation do you need? Rules such as attendance, medical condonation, grading, SGPA/CGPA, and promotion differ by regulation.\n\nAvailable in our repository: ${avail.join(", ")}.\nExample: "R24 B.Tech attendance rules" or "R20 CGPA calculation".`,
-              answerFound: false,
-              documentMatched: false,
-              mode: "rvrjc",
-              reason: "regulation_not_specified",
-              confidence: 0,
-            });
-          }
-          return respond({
-            schemaVersion: "4.1.0",
-            ok: true,
-            query: question,
-            mode: "rvrjc",
-            ...answerRegulationClause(question, reg, prog, regBooklets),
-          });
-        }
-
-        // Single exact subject code with regulation: O(1) Map lookup across syllabus, combined booklets & semester_catalogue!
-        const isLabRequest = /\b(lab|labs|laboratory|practical|practicals|experiments?)\b/i.test(question);
-        const isTheoryRequest = /\btheory\b/i.test(question);
-        const isQbRequest = /\b(question\s*bank|model\s*question|model\s*paper|question\s*paper|previous\s*paper)\b/i.test(question);
-        if (codes.length === 1 && !isQbRequest && parsed.intent !== "comparison") {
-          const codeObj = codes[0]!;
-          if (reg) {
-            const [stdMatches, combMatches, semMatches] = await Promise.all([
-              getStructuredSyllabiByRegCode(request, reg, codeObj.key),
-              getCombinedSubjectsByRegCode(request, reg, codeObj.key),
-              getSemesterCoursesByRegCode(request, reg, codeObj.key),
-            ]);
-
-            // Resolve "next unit" / "already at final unit" cleanly when standalone syllabus exists
-            let resolvedUnitLabel: string | undefined;
-            const stdFiltered = (isLabRequest ? stdMatches.filter((s) => s.lab) : isTheoryRequest ? stdMatches.filter((s) => !s.lab) : stdMatches)
-              .filter((s) => !effectiveDeptForSubject || s.dept === effectiveDeptForSubject || stdMatches.every((x) => x.dept !== effectiveDeptForSubject));
-            const chosenForUnit = stdFiltered[0];
-            if (chosenForUnit && parsed.unitFollowupMode === "next") {
-              const avail = chosenForUnit.units.map((u) => u.unit);
-              const nextU = nextUnitAfter(effectiveLastUnit, avail);
-              if (!nextU) {
-                const safePdf = safeExternalUrl(chosenForUnit.url);
-                return respond({
-                  schemaVersion: "4.1.0",
-                  ok: true,
-                  status: "ready",
-                  query: question,
-                  answer:
-                    `📄 ${chosenForUnit.title}\nIdentifiers: ${[chosenForUnit.reg, chosenForUnit.dept, chosenForUnit.code, chosenForUnit.lab ? "Lab Syllabus" : "Syllabus"].join(" · ")}\n\n` +
-                    `You have already reached the final unit (${effectiveLastUnit}) of this syllabus. Available units:\n` +
-                    chosenForUnit.units.map((u) => `• ${u.unit}: ${u.heading}`).join("\n"),
-                  answerFound: true,
-                  documentMatched: true,
-                  mode: "rvrjc",
-                  sourceLabel: `⬇️ Official PDF (${chosenForUnit.reg} ${chosenForUnit.code})`,
-                  sourceUrl: safePdf || safeExternalUrl(chosenForUnit.src),
-                  pdfUrl: safePdf,
-                  source: {
-                    id: chosenForUnit.id,
-                    title: chosenForUnit.title,
-                    category: "syllabi",
-                    documentType: chosenForUnit.lab ? "Lab Syllabus" : "Syllabus",
-                    department: chosenForUnit.dept,
-                    regulation: chosenForUnit.reg,
-                    subjectCode: chosenForUnit.code,
-                    year: "",
-                    format: "pdf",
-                    verificationStatus: "verified_official",
-                    publicationDate: "",
-                    pdfUrl: safePdf,
-                    sourcePage: safeExternalUrl(chosenForUnit.src),
-                  },
-                  reason: "syllabus_already_at_final_unit",
-                  confidence: 0.96,
-                });
-              }
-              resolvedUnitLabel = nextU;
-            } else if (chosenForUnit && parsed.unitFollowupMode === "simplify") {
-              resolvedUnitLabel = parsed.unitNumber === "LAST"
-                ? chosenForUnit.units[chosenForUnit.units.length - 1]?.unit
-                : parsed.unitNumber
-                  ? `UNIT ${parsed.unitNumber}`
-                  : effectiveLastUnit || chosenForUnit.units[0]?.unit;
-            }
-
-            const subjAns = answerIndividualSubject({
-              reg,
-              codeKey: codeObj.key,
-              codeRaw: codeObj.raw,
-              branch: effectiveDeptForSubject,
-              prog,
-              intent: parsed,
-              isLabRequest,
-              isTheoryRequest,
-              stdMatches,
-              combMatches,
-              semMatches,
-              ...(resolvedUnitLabel ? { resolvedUnitLabel } : {}),
-              ...(parsed.unitFollowupMode === "remaining" ? { excludeUnits: effectiveExplainedUnits } : {}),
-              ...(inheritedRegAssumption ? { assumptionNote: inheritedRegAssumption } : {}),
-              ...(resolvedFromListNote ? { resolvedFromListNote } : {}),
-              opts: {
-                ...(parsed.unitFollowupMode === "simplify" ? { simplify: true } : {}),
-                ...(parsed.unitFollowupMode === "source_attribution" ? { sourceOnly: true } : {}),
-                ...(parsed.unitFollowupMode === "original_pdf" ? { originalPdfOnly: true } : {}),
-              },
-            });
-            if (subjAns) {
-              return respond({
-                schemaVersion: "4.1.0",
-                ok: true,
-                query: question,
-                mode: "rvrjc",
-                ...subjAns,
-              });
-            }
-          } else {
-            // Missing regulation — list ALL regulations truthfully (standalone, combined booklets, AND official semester schemes!)
-            const [catMissing, combMissing, semMissing] = await Promise.all([
-              getCatalogue(request),
-              getCombinedSubjects(request),
-              getSemesterCoursesByCode(request, codeObj.key),
-            ]);
-            const regsStandalone = catMissing
-              .filter((c) => c.avail === "available" && normalizeSubjectCode(c.code) === codeObj.key && c.reg)
-              .map((c) => c.reg);
-            const regsSem = semMissing.map((e) => e.reg);
-            const regsCombined = combMissing
-              .filter((c) => normalizeSubjectCode(c.code) === codeObj.key && c.reg)
-              .map((c) => `${c.reg} (combined booklet)`);
-            const allRegs = Array.from(new Set([...regsStandalone, ...regsSem, ...regsCombined])).sort();
-            const availNote =
-              allRegs.length > 0
-                ? ` Available regulations in our repository for ${codeObj.raw}: ${allRegs.join(", ")}.`
-                : "";
-            const prompt = `Which regulation do you need for ${codeObj.raw}? (For example: R26, R24, R20, R18.)${availNote}`;
-            return respond({
-              schemaVersion: "4.1.0",
-              ok: true,
-              status: "clarification_needed",
-              query: question,
-              clarification: prompt,
-              answer: prompt,
-              answerFound: false,
-              documentMatched: false,
-              mode: "rvrjc",
-              reason: "regulation_required_for_subject_code",
-              confidence: 0,
-            });
-          }
-        }
-
-        // Load catalogue lazily for non-syllabus title lookup / strict retrieval fallback
-        const catalogue = await getCatalogue(request);
-
-        // Explicit non-syllabus institutional document title lookup ("document titled X", "download official PDF for X")
-        // Prevents the word "document"/"PDF" from falsely triggering the syllabus academic-identifiers gate!
-        if (
-          codes.length === 0 &&
-          !reg &&
-          (/\bdocument\s+titled\b|\bpdf\s+titled\b|\bofficial\s+(?:college\s+)?document\s+(?:titled|called|named)\b|\bdownload\s+the\s+official\s+pdf\s+for\b/i.test(
-            question,
-          ))
-        ) {
-          const titleClean = question
-            .replace(/^.*?(?:document\s+titled|pdf\s+titled|document\s+(?:called|named)|official\s+pdf\s+for)\s+/i, "")
-            .replace(/[?.!"']+$/g, "")
-            .trim()
-            .toLowerCase();
-          const tWords = titleClean.split(/[^a-z0-9]+/).filter((w) => w.length >= 3 && !["the", "and", "for", "with", "during", "academic", "year", "pdf"].includes(w));
-          if (tWords.length >= 1) {
-            // 1) Try available non-syllabus matches first
-            const availHits = catalogue
-              .filter((c) => c.avail === "available" && c.cat !== "syllabi")
-              .map((c) => {
-                const tl = c.title.toLowerCase();
-                const exact = tl === titleClean || (titleClean.length >= 8 && tl.includes(titleClean));
-                const wordHits = tWords.filter((w) => tl.includes(w)).length;
-                return { c, exact, score: (exact ? 100 : 0) + wordHits * 10, cov: wordHits / tWords.length };
-              })
-              .filter((x) => x.exact || x.cov >= 0.7)
-              .sort((a, b) => b.score - a.score);
-            const isGenericTitle =
-              /^(?:view\s+report|click\s+here|download|document|report|\d{4}\s*[-–]\s*\d{2,4})$/i.test(titleClean);
-            const topScore = availHits[0]?.score ?? 0;
-            const tiedHits = availHits.filter((x) => x.score === topScore);
-            if (availHits.length > 0 && (isGenericTitle || tiedHits.length > 1) && availHits.length > 1) {
-              const list = availHits
-                .slice(0, 5)
-                .map((x) => `• ${x.c.id}: ${x.c.title} [${x.c.dept}${x.c.year ? ` · ${x.c.year}` : ""} · ${x.c.type}]`)
-                .join("\n");
-              return respond({
-                schemaVersion: "4.1.0",
-                ok: true,
-                status: "clarification_needed",
-                query: question,
-                clarification: `Multiple official documents match "${titleClean}" (${availHits.length} records). Please specify the document ID or department:\n${list}`,
-                answer: `Multiple official documents share the generic title "${titleClean}" (${availHits.length} available records). Please specify the exact document ID, department, or full title:\n\n${list}`,
-                answerFound: false,
-                documentMatched: false,
-                mode: "rvrjc",
-                reason: "ambiguous_generic_document_title",
-                confidence: 0,
-              });
-            }
-            if (availHits[0]) {
-              const hit = availHits[0].c;
-              const safePdf = safeExternalUrl(hit.url);
-              return respond({
-                schemaVersion: "4.1.0",
-                ok: true,
-                status: "ready",
-                query: question,
-                answer: `📄 ${hit.title}\nIdentifiers: ${hit.dept}${hit.reg ? ` · ${hit.reg}` : ""} · ${hit.type}\nVerification: ${hit.status === "verified_official" ? "Verified Official Document" : "Downloaded (pending human review)"} · Format: ${hit.fmt.toUpperCase()}`,
-                answerFound: true,
-                documentMatched: true,
-                mode: "rvrjc",
-                sourceLabel: `⬇️ Official ${hit.fmt.toUpperCase()}`,
-                sourceUrl: safePdf || safeExternalUrl(hit.src),
-                pdfUrl: safePdf || undefined,
-                source: {
-                  id: hit.id, title: hit.title, category: hit.cat, documentType: hit.type,
-                  department: hit.dept, regulation: hit.reg, subjectCode: hit.code, year: hit.year,
-                  format: hit.fmt, verificationStatus: hit.status, publicationDate: hit.pubDate,
-                  pdfUrl: safePdf, sourcePage: safeExternalUrl(hit.src),
-                },
-                reason: "institutional_document_title_match",
-                confidence: 0.94,
-              });
-            }
-            // 2) Check broken upstream links honestly — NEVER return a broken URL as pdfUrl!
-            const brokenHits = catalogue
-              .filter((c) => c.avail === "broken")
-              .map((c) => {
-                const tl = c.title.toLowerCase();
-                const exact = tl === titleClean || (titleClean.length >= 8 && tl.includes(titleClean));
-                const wordHits = tWords.filter((w) => tl.includes(w)).length;
-                return { c, exact, score: (exact ? 100 : 0) + wordHits * 10, cov: wordHits / tWords.length };
-              })
-              .filter((x) => x.exact || x.cov >= 0.7)
-              .sort((a, b) => b.score - a.score);
-            if (brokenHits[0]) {
-              const b = brokenHits[0].c;
-              return respond({
-                schemaVersion: "4.1.0",
-                ok: true,
-                status: "no_matching_document",
-                query: question,
-                answer: `The official document "${b.title}" (${b.id}) is tracked in the RIVA catalogue, but its upstream college server link returned a broken HTTP status (404/410) during verification and could not be downloaded. RIVA will not serve a broken or fabricated PDF link.`,
-                answerFound: false,
-                documentMatched: false,
-                mode: "rvrjc",
-                sourceLabel: "Official Source Page",
-                sourceUrl: safeExternalUrl(b.src) || "https://rvrjcce.ac.in",
-                reason: "upstream_document_broken_link",
-                confidence: 0,
-              });
-            }
-          }
-        }
-
-        // Fallback to strict core academic retrieval (handles comparisons, question banks, lab mismatch refusal, multi-turn clarification, notices, missing code gates!)
-        // Preserve inherited (reg, code) from active conversation AND strip negated codes so strict retrieval never loses context or trips over negations!
-        let cleanedQueryForStrict =
-          finalCodes.length === 1 && rawCodes.length > 1
-            ? question.replace(new RegExp(`\\b(?:do\\s+not\\s+substitute|don'?t\\s+substitute|not)\\s+(?:${rawCodes.filter((c) => c.key !== finalCodes[0]!.key).map((c) => c.raw).join("|")})\\b`, "gi"), "")
-            : question;
-        if (codes.length === 1 && rawCodes.length === 0 && reg) {
-          cleanedQueryForStrict = `${reg} ${codes[0]!.raw} ${cleanedQueryForStrict}`;
-        }
-        const [retrievalDocs, notices] = await Promise.all([
-          getRetrievalIndex(request),
-          getNotices(request),
-        ]);
-        const strict = runStrictAcademicRetrieval(cleanedQueryForStrict, history, catalogue, retrievalDocs, notices);
-        // Honest duplicate-stub reporting when exact reg+code exists ONLY as a SHA-256 duplicate on the college server
-        if (strict.reason === "exact_document_not_found" && codes.length === 1 && reg) {
-          const dupHit = catalogue.find(
-            (c) => c.avail === "duplicate" && c.reg === reg && normalizeSubjectCode(c.code) === codes[0]!.key,
-          );
-          if (dupHit) {
-            const canon = catalogue.find((c) => c.id === dupHit.dupOf);
-            return respond({
-              schemaVersion: "4.1.0",
-              ok: true,
-              status: "no_matching_document",
-              query: question,
-              answer:
-                `${reg} ${dupHit.code} (${dupHit.title}) is catalogued as a duplicate (${dupHit.size} bytes, identical SHA-256 hash) of ${dupHit.dupOf}` +
-                `${canon ? ` (${canon.code} — ${canon.title})` : ""} on the college web server. ` +
-                `To avoid substituting the wrong subject, RIVA has not served ${canon?.code || dupHit.dupOf} as ${dupHit.code}. Check the official department scheme page for the complete PDF.`,
-              answerFound: false,
-              documentMatched: false,
-              mode: "rvrjc",
-              sourceLabel: "Official Department Scheme & Syllabus",
-              sourceUrl: safeExternalUrl(dupHit.src) || "https://rvrjcce.ac.in",
-              reason: "duplicate_upstream_stub_no_substitution",
-              confidence: 0,
-            });
-          }
-        }
-        if (strict.reason !== "defer_to_institutional_kb") {
-          // Separate exam notices strictly from academic calendars & flag future-dated Exam End Dates!
-          if (strict.status === "notice_results" && strict.notices && /\bexam/i.test(question) && !/\bcalendar/i.test(question)) {
-            const todayInt = Number(new Date().toISOString().slice(0, 10).replace(/-/g, ""));
-            const parseDmy = (s: string) => {
-              const m = s.match(/(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})/);
-              return m?.[1] && m[2] && m[3] ? Number(`${m[3]}${m[2].padStart(2, "0")}${m[1].padStart(2, "0")}`) : 0;
-            };
-            const examOnly = notices
-              .filter((n) => n.category === "examination" && (!reg || n.regulation === reg))
-              .sort((a, b) => parseDmy(b.publication_date) - parseDmy(a.publication_date))
-              .slice(0, 8);
-            const lines = [
-              `📢 Official Examination Notices & Time Tables${reg ? ` (${reg})` : ""} (academic calendars excluded):`,
-              "",
-            ];
-            for (const n of examOnly) {
-              const dInt = parseDmy(n.publication_date);
-              const tag = dInt > todayInt ? "Upcoming / Scheduled Exam End Date" : n.publication_date ? "Exam End Date" : `Collected ${n.collection_date}`;
-              lines.push(`• ${n.title.slice(0, 145)} [${n.department}${n.regulation ? ` · ${n.regulation}` : ""} · ${n.publication_date ? `${n.publication_date} — ${tag}` : tag}]`);
-            }
-            lines.push("");
-            lines.push("Note: Future-dated entries reflect scheduled Examination End Dates published by the Examination Cell, not past publication dates.");
-            return respond({
-              schemaVersion: "4.1.0",
-              ok: true,
-              status: "notice_results",
-              query: question,
-              answer: lines.join("\n"),
-              answerFound: examOnly.length > 0,
-              documentMatched: examOnly.length > 0,
-              mode: "rvrjc",
-              notices: examOnly.map((n) => ({
-                ...n,
-                title: parseDmy(n.publication_date) > todayInt ? `${n.title} [Future-dated Exam End Date]` : n.title,
-              })),
-              sourceLabel: "Official Examination Time Tables",
-              sourceUrl: "https://rvrjcce.ac.in/xexamtimetables.php",
-              reason: "exam_notices_separated_from_calendars",
-              confidence: 0.92,
-            });
-          }
-          return respond({ ...(strict as unknown as Record<string, unknown>), schemaVersion: "4.1.0" });
-        }
-
-        // Combined hostel + transport facilities question (return unified chunk or both verified sections together!)
-        if (/\bhostel\b/i.test(question) && /\b(bus|transport)\b/i.test(question)) {
-          const hostelChunk = KB.find((c) => /hostel/i.test(c.id) || c.keywords.includes("hostel"));
-          const busChunk = KB.find((c) => /transport|bus/i.test(c.id) || c.keywords.includes("bus"));
-          if (hostelChunk && busChunk) {
-            const combinedText =
-              hostelChunk.id === busChunk.id
-                ? `🏠🚌 ${hostelChunk.topic}:\n${hostelChunk.answer}`
-                : `🏠 ${hostelChunk.topic}:\n${hostelChunk.answer}\n\n🚌 ${busChunk.topic}:\n${busChunk.answer}`;
-            return respond({
-              schemaVersion: "4.1.0",
-              ok: true,
-              status: "ready",
-              query: question,
-              answer: combinedText,
-              answerFound: true,
-              documentMatched: true,
-              mode: "rvrjc",
-              sourceLabel: "Official Facilities & Transport Pages",
-              sourceUrl: safeExternalUrl(hostelChunk.sourceUrl) || "https://rvrjcce.ac.in/xfacilities.php",
-              reason: "combined_hostel_transport_kb_match",
-              confidence: 0.94,
-            });
-          }
-        }
-
-        // Specific branch/category tuition fee direct answer (leads with requested figure first!)
-        const specificFee = tryAnswerSpecificFee(question);
-        if (specificFee) {
-          return respond({
-            schemaVersion: "4.1.0",
-            ok: true,
-            status: "ready",
-            query: question,
-            answer: specificFee,
-            answerFound: true,
-            documentMatched: true,
-            mode: "rvrjc",
-            sourceLabel: "Official Fee Structure (2026-27)",
-            sourceUrl: "https://rvrjcce.ac.in/xfeestructure.php",
-            reason: "specific_fee_matched",
-            confidence: 0.96,
-          });
-        }
-
-        // Verified Institutional Knowledge Base (admissions, fees, location, departments, hostel, library, placements, etc.)
-        const ctx = mergeContext(
-          contextFromHistory(history.filter((m) => m.role === "user").map((m) => m.text)),
-          parseContext(question),
-        );
-        const ranked = KB.map((c) => ({
-          c,
-          s: scoreKbChunk(question, c) + contextBoost(c, ctx),
-        })).sort((a, b) => b.s - a.s);
-
-        const best = ranked[0];
-        if (best && best.s >= 0.34) {
-          const title = contextTitle(ctx);
-          const head = title && !["contact-location", "departments", "fee-structure", "results"].includes(best.c.id) ? `📅 ${title}\n\n` : "";
-          const safeSrc = safeExternalUrl(best.c.sourceUrl);
-          const safePdf = safeExternalUrl(best.c.pdfUrl);
-          return respond({
-            schemaVersion: "4.1.0",
-            ok: true,
-            status: "ready",
-            query: question,
-            answer: `${head}${best.c.answer}`,
-            answerFound: true,
-            documentMatched: true,
-            mode: "rvrjc",
-            sourceLabel: best.c.sourceLabel,
-            sourceUrl: safeSrc || undefined,
-            pdfUrl: safePdf || undefined,
-            source: {
-              id: `KB-${best.c.id}`,
-              title: best.c.topic,
-              category: "institutional_kb",
-              documentType: "Verified Official Page Summary",
-              department: "INSTITUTIONAL",
-              regulation: ctx.regulation ?? "",
-              subjectCode: "",
-              year: "",
-              format: "html",
-              verificationStatus: "verified_official",
-              publicationDate: "",
-              pdfUrl: safePdf,
-              sourcePage: safeSrc,
+            ...compoundOutcome,
+            activeContext: committedCompound.activeContext,
+            ...(rl.sessionId
+              ? { contextEnvelope: buildSignedEnvelope(committedCompound, rl.sessionId) }
+              : {}),
+            followUpSuggestions: qRes.followUpSuggestions,
+            qualityChecks: qRes.qualityChecks,
+            aiMeta: {
+              usedAi: false,
+              provider: "none",
+              fallbackReason: "compound_deterministic",
             },
-            reason: "institutional_kb_match",
-            confidence: Math.min(0.95, Math.round(best.s * 100) / 100),
           });
         }
 
-        // Strict non-syllabus institutional document excerpt fallback (requires high relevance — prevents unrelated docs!)
-        const qWords = tokens(question).filter(
-          (w) => w.length >= 4 && !["rvrjc", "rvr", "engineering", "full", "name", "where", "located", "find", "page", "official", "students", "student"].includes(w),
-        );
-        if (qWords.length >= 2) {
-          const docHits = retrievalDocs
-            .filter((d) => d.cat !== "syllabi" && d.cat !== "examination")
-            .map((d) => {
-              const titleL = d.title.toLowerCase();
-              const excL = d.excerpt.toLowerCase();
-              let hitWords = 0;
-              let s = 0;
-              for (const w of qWords) {
-                const inTitle = titleL.includes(w);
-                const inExc = excL.includes(w);
-                if (inTitle || inExc) hitWords++;
-                if (inTitle) s += 6;
-                if (inExc) s += 2;
-              }
-              return { d, s, coverage: hitWords / qWords.length };
-            })
-            .filter((x) => x.coverage >= 0.65 && x.s >= 10)
-            .sort((a, b) => b.s - a.s);
+        // 8. Standard Single-Turn Dispatch
+        const outcome = await dispatchSingleTurn(request, question, history, resolution);
+        const payload = outcome.payload;
+        let finalAnswer = String(payload["answer"] ?? "");
 
-          const topDoc = docHits[0]?.d;
-          if (topDoc) {
-            const safePdf = safeExternalUrl(topDoc.url);
-            const snippet = topDoc.excerpt.replace(/\[\[PAGE[^\]]*\]\]/g, "").replace(/\s+/g, " ").trim().slice(0, 480);
-            return respond({
-              schemaVersion: "4.1.0",
-              ok: true,
-              status: "ready",
-              query: question,
-              answer: `📄 ${topDoc.title}\nScope: ${topDoc.dept}${topDoc.reg ? ` · ${topDoc.reg}` : ""} · ${topDoc.type}\n\n${snippet}${snippet.length >= 480 ? "…" : ""}`,
-              answerFound: true,
-              documentMatched: true,
-              mode: "rvrjc",
-              sourceLabel: `⬇️ Official ${topDoc.fmt.toUpperCase()}`,
-              sourceUrl: safePdf || safeExternalUrl(topDoc.src),
-              pdfUrl: safePdf || undefined,
-              source: {
-                id: topDoc.id,
-                title: topDoc.title,
-                category: topDoc.cat,
-                documentType: topDoc.type,
-                department: topDoc.dept,
-                regulation: topDoc.reg,
-                subjectCode: topDoc.code,
-                year: topDoc.year,
-                format: topDoc.fmt,
-                verificationStatus: topDoc.status,
-                publicationDate: topDoc.pubDate,
-                pdfUrl: safePdf,
-                sourcePage: safeExternalUrl(topDoc.src),
-              },
-              reason: "institutional_document_excerpt_match",
-              confidence: 0.72,
-            });
-          }
+        // 9. R3 Controlled AI Synthesis + Grounding Gate (default "none" -> zero-overhead deterministic)
+        let aiMeta: AskAiMeta = {
+          usedAi: false,
+          provider: "none",
+          fallbackReason: "provider_disabled",
+        };
+        if (outcome.allowAiSynthesis && outcome.aiEvidence && outcome.aiEvidence.length > 0) {
+          const synth = await runControlledAiSynthesis({
+            question,
+            deterministicDraft: finalAnswer,
+            evidence: outcome.aiEvidence,
+          });
+          finalAnswer = synth.text;
+          aiMeta = {
+            usedAi: synth.usedAi,
+            provider: synth.provider,
+            ...(synth.fallbackReason ? { fallbackReason: synth.fallbackReason } : {}),
+          };
+          payload["answer"] = finalAnswer;
         }
 
-        // Honest abstention
-        return respond({
-          schemaVersion: "4.1.0",
-          ok: true,
-          status: "no_matching_document",
+        // 10. Commit Turn to Structured State & Sign <= 8 KB Context Envelope
+        const sourceForCommit =
+          payload["source"] && typeof payload["source"] === "object"
+            ? (payload["source"] as {
+                id: string;
+                title: string;
+                category: string;
+                documentType: string;
+                department: string;
+                regulation: string;
+                subjectCode: string;
+                pdfUrl: string;
+                sourcePage: string;
+              })
+            : undefined;
+
+        const nextState = commitTurnToState(recovered.state, {
+          question,
+          resolution,
+          answer: finalAnswer,
+          answerFound: Boolean(payload["answerFound"]),
+          documentMatched: Boolean(payload["documentMatched"]),
+          status: String(payload["status"] ?? "no_matching_document"),
+          reason: String(payload["reason"] ?? ""),
+          ...(typeof payload["clarification"] === "string"
+            ? { clarification: payload["clarification"] }
+            : {}),
+          ...(outcome.entities.length > 0 ? { entities: outcome.entities } : {}),
+          ...(sourceForCommit ? { source: sourceForCommit } : {}),
+          ...(outcome.unitExplained ? { unitExplained: outcome.unitExplained } : {}),
+          ...(outcome.clauseCited ? { clauseCited: outcome.clauseCited } : {}),
+          ...(outcome.pendingClarification !== undefined
+            ? { pendingClarification: outcome.pendingClarification }
+            : {}),
+        });
+
+        // 11. R5 Quality Verification Gate & Follow-Up Suggestions
+        const qRes = verifyResponseQuality({
           query: question,
-          answer:
-            "I couldn't find verified official RVRJC information matching that exact request in the RIVA repository.\n\n" +
-            "Tips:\n" +
-            "• For a syllabus or lab PDF, include Regulation + Subject Code + Document Type (e.g. \"R24 CS215 syllabus\" or \"R20 CS215 syllabus\").\n" +
-            "• For academic rules, include your regulation (e.g. \"R24 B.Tech attendance rules\").\n" +
-            "• For notices or exam timetables, try \"latest examination notifications\" or open the Notices tab.\n" +
-            "• For repository counts, ask \"How many PDFs are available in RIVA?\"",
-          answerFound: false,
-          documentMatched: false,
-          mode: "rvrjc",
-          sourceLabel: "Official RVRJC Website",
-          sourceUrl: "https://rvrjcce.ac.in",
-          reason: "no_verified_match",
-          confidence: 0,
+          answer: finalAnswer,
+          answerFound: Boolean(payload["answerFound"]),
+          documentMatched: Boolean(payload["documentMatched"]),
+          status: String(payload["status"] ?? ""),
+          reason: String(payload["reason"] ?? ""),
+          activeContext: nextState.activeContext,
+          provenance: outcome.provenance,
+          sourceUrl: typeof payload["sourceUrl"] === "string" ? payload["sourceUrl"] : undefined,
+          pdfUrl: typeof payload["pdfUrl"] === "string" ? payload["pdfUrl"] : undefined,
+          source: sourceForCommit as StrictRetrievalResult["source"],
+          aiMeta,
+          intent: parsed.intent,
+          resultEntities: nextState.lastResultEntities,
+        });
+
+        return respond({
+          ...payload,
+          activeContext: nextState.activeContext,
+          ...(rl.sessionId
+            ? { contextEnvelope: buildSignedEnvelope(nextState, rl.sessionId) }
+            : {}),
+          ...(outcome.provenance.length > 0 ? { provenance: outcome.provenance } : {}),
+          ...(outcome.conflicts.length > 0 ? { conflicts: outcome.conflicts } : {}),
+          followUpSuggestions: qRes.followUpSuggestions,
+          qualityChecks: qRes.qualityChecks,
+          aiMeta,
         });
       },
     },

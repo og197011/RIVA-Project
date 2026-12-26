@@ -30,8 +30,14 @@ const INFO_PAGES: Record<string, InfoPage> = {
       {
         t: "Admission Process",
         rows: [
-          ["Category-A — 70% of seats", "Centralized counselling conducted by the Convener, AP EAPCET, on rank basis"],
-          ["Category-B — 30% of seats", "Filled by the college on rank / merit order as per government directions; ratified by Govt. of A.P."],
+          [
+            "Category-A — 70% of seats",
+            "Centralized counselling conducted by the Convener, AP EAPCET, on rank basis",
+          ],
+          [
+            "Category-B — 30% of seats",
+            "Filled by the college on rank / merit order as per government directions; ratified by Govt. of A.P.",
+          ],
           ["Minimum qualification", "10+2 with MPC or equivalent for B.Tech"],
           ["Lateral entry (10%)", "Second-year entry through AP ECET (diploma holders)"],
           ["Reservations", "Statutory reservations as per government norms"],
@@ -42,9 +48,12 @@ const INFO_PAGES: Record<string, InfoPage> = {
       {
         t: "Official Fee Structure (per year)",
         rows: [
-          ["B.Tech Category-A (2025-26)", "Rs. 1,05,000 (fixed by Govt. of A.P.)"],
-          ["B.Tech Category-B (2026-27 proposed)", "QTC Rs. 2,50,000 · AI/AIDS/CSE/CSM Rs. 2,00,000 · CSD Rs. 1,75,000 · IT & ECE Rs. 1,50,000 · EEE/ME/Chem/CE Rs. 75,000"],
-          ["BBA", "Category-A Rs. 18,000 · Category-B Rs. 50,000"],
+          ["B.Tech Category-A (2026-27)", "Rs. 1,05,000 (fixed by Govt. of A.P.)"],
+          [
+            "B.Tech Category-B (2026-27 proposed)",
+            "QTC Rs. 2,50,000 · AI/AIDS/CSE/CSM Rs. 2,00,000 · CSD Rs. 1,75,000 · IT & ECE Rs. 1,50,000 · EEE/ME/Chem/CE Rs. 75,000",
+          ],
+          ["BBA", "Category-A Rs. 21,000 (2026-27) · Category-B proposed Rs. 50,000"],
           ["M.Tech", "Rs. 90,000 · MBA & MCA Rs. 60,000 each"],
           ["Hostel (2026-27, optional)", "Rs. 48,000 + Rs. 4,000 refundable caution deposit"],
           ["Bus transport (optional)", "Guntur Rs. 13,500 · Chilakaluripet Rs. 15,000"],
@@ -142,7 +151,10 @@ const INFO_PAGES: Record<string, InfoPage> = {
         rows: [
           ["Men's Hostel (on campus, ~1250)", "rvrjcce.ac.in/xmenshostel.php"],
           ["Women's Hostel (S.V.N. Colony, ~400)", "rvrjcce.ac.in/xwomenshostel.php"],
-          ["First-Year Girls' Hostel (294, biometric)", "rvrjcce.ac.in/xgirlshostel.php · 0863-2244171"],
+          [
+            "First-Year Girls' Hostel (294, biometric)",
+            "rvrjcce.ac.in/xgirlshostel.php · 0863-2244171",
+          ],
           ["Central Library (8 AM – 9:30 PM)", "rvrjcce.ac.in/xlibrary.php"],
           ["Transport Committee", "rvrjcce.ac.in/xtransport.php"],
           ["Scholarships & Anti-Ragging", "/xscholarships.php · /xantiragging.php"],
@@ -238,7 +250,8 @@ export function CampusMapSection() {
           className="h-44 w-full object-cover sm:h-56"
         />
         <figcaption className="border-t border-slate-100 px-3 py-2 text-xs text-slate-600">
-          Chandramoulipuram, Chowdavaram, Guntur – 522 019, Andhra Pradesh · Ph: 94910 73317 / 94910 73318
+          Chandramoulipuram, Chowdavaram, Guntur – 522 019, Andhra Pradesh · Ph: 94910 73317 / 94910
+          73318
         </figcaption>
       </figure>
       <div>
@@ -287,9 +300,23 @@ export function CampusMapSection() {
 }
 
 const BRANCH_OPTS = [
-  "CSE", "CSM (AI & ML)", "CSD (Data Science)", "CSO (IoT)", "CSBS",
-  "AI", "AIDS", "QTC (Quantum Computing)", "IT", "ECE", "EEE",
-  "ME", "CE", "Chemical", "MCA", "MBA", "BBA",
+  "CSE",
+  "CSM (AI & ML)",
+  "CSD (Data Science)",
+  "CSO (IoT)",
+  "CSBS",
+  "AI",
+  "AIDS",
+  "QTC (Quantum Computing)",
+  "IT",
+  "ECE",
+  "EEE",
+  "ME",
+  "CE",
+  "Chemical",
+  "MCA",
+  "MBA",
+  "BBA",
 ];
 
 /** Safe React admission-routing helper (zero innerHTML, zero server PII storage). */
@@ -320,14 +347,22 @@ export function ApplyChecklistSection() {
           className="h-44 w-full object-cover sm:h-52"
         />
         <figcaption className="border-t border-slate-100 px-3 py-2 text-xs text-slate-600">
-          This helper stores no personal data on our servers and routes you directly to the official portal.
+          This helper stores no personal data on our servers and routes you directly to the official
+          portal.
         </figcaption>
       </figure>
-      <h2 className="text-xl font-extrabold text-[#0d2a5c]">Admission Route &amp; Document Checklist</h2>
-      <form onSubmit={onSubmit} className="space-y-4 rounded-2xl border border-slate-200 bg-white p-4">
+      <h2 className="text-xl font-extrabold text-[#0d2a5c]">
+        Admission Route &amp; Document Checklist
+      </h2>
+      <form
+        onSubmit={onSubmit}
+        className="space-y-4 rounded-2xl border border-slate-200 bg-white p-4"
+      >
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <div>
-            <label className="mb-1 block text-xs font-bold text-[#0d2a5c]">Admission Category</label>
+            <label className="mb-1 block text-xs font-bold text-[#0d2a5c]">
+              Admission Category
+            </label>
             <select
               value={category}
               onChange={(e) => {

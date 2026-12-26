@@ -23,7 +23,7 @@ const MAX_CLOCK_SKEW_SEC = 60;
 const EPHEMERAL_SECRET = randomBytes(32).toString("hex");
 const SID_ID_RE = /^[a-f0-9]{32}$/;
 const SID_TS_RE = /^\d{10}$/;
-const SID_SIG_RE = /^[a-f0-9]{64}$/;
+const SID_SIG_RE = /^[a-f0-9]{64}$/i;
 
 export type RateLimitResult = {
   allowed: boolean;
@@ -35,7 +35,8 @@ export type RateLimitResult = {
 export type SessionCheckStatus = "valid" | "missing" | "expired" | "invalid";
 
 export type DualRateLimitResult = RateLimitResult & {
-  scope: "session_burst" | "session_sustained" | "ip_mint" | "ip_invalid_cookie" | "ip_aggregate" | "ok";
+  scope:
+    "session_burst" | "session_sustained" | "ip_mint" | "ip_invalid_cookie" | "ip_aggregate" | "ok";
   sessionId: string | null;
   sessionStatus: SessionCheckStatus;
   setCookieHeader: string | null;
@@ -43,12 +44,14 @@ export type DualRateLimitResult = RateLimitResult & {
 };
 
 export function hasPersistentSessionSecret(): boolean {
-  const envSecret = typeof process !== "undefined" ? process.env?.["RIVA_SESSION_SECRET"] : undefined;
+  const envSecret =
+    typeof process !== "undefined" ? process.env?.["RIVA_SESSION_SECRET"] : undefined;
   return typeof envSecret === "string" && envSecret.trim().length >= 16;
 }
 
 function getSessionSecret(): string {
-  const envSecret = typeof process !== "undefined" ? process.env?.["RIVA_SESSION_SECRET"] : undefined;
+  const envSecret =
+    typeof process !== "undefined" ? process.env?.["RIVA_SESSION_SECRET"] : undefined;
   if (typeof envSecret === "string" && envSecret.trim().length >= 16) {
     return envSecret.trim();
   }
@@ -83,7 +86,14 @@ export function verifySessionCookie(request: Request): {
   const parts = raw.split(".");
   if (parts.length !== 3) return { status: "invalid", sessionId: null };
   const [id, tsStr, sig] = parts;
-  if (!id || !tsStr || !sig || !SID_ID_RE.test(id) || !SID_TS_RE.test(tsStr) || !SID_SIG_RE.test(sig)) {
+  if (
+    !id ||
+    !tsStr ||
+    !sig ||
+    !SID_ID_RE.test(id) ||
+    !SID_TS_RE.test(tsStr) ||
+    !SID_SIG_RE.test(sig)
+  ) {
     return { status: "invalid", sessionId: null };
   }
 
@@ -115,7 +125,10 @@ function isHttpsRequest(request: Request): boolean {
   }
 }
 
-export function issueSessionCookie(request: Request): { sessionId: string; setCookieHeader: string } {
+export function issueSessionCookie(request: Request): {
+  sessionId: string;
+  setCookieHeader: string;
+} {
   const sessionId = randomBytes(16).toString("hex");
   const issuedAtSec = Math.floor(Date.now() / 1000);
   const sig = signSessionPayload(sessionId, issuedAtSec);
@@ -160,7 +173,12 @@ function peekRateLimit(key: string, limit: number, windowMs: number, now: number
     const oldest = existing[0] ?? now;
     return { allowed: false, remaining: 0, resetMs: Math.max(0, windowMs - (now - oldest)), limit };
   }
-  return { allowed: true, remaining: Math.max(0, limit - existing.length), resetMs: windowMs, limit };
+  return {
+    allowed: true,
+    remaining: Math.max(0, limit - existing.length),
+    resetMs: windowMs,
+    limit,
+  };
 }
 
 function recordHit(key: string, windowMs: number, now: number): void {
@@ -227,7 +245,11 @@ export function checkDualRateLimit(
         persistentSecret,
       };
     }
-    const aggCheck = checkRateLimit(`agg:${options.routePrefix}:${ip}`, options.ipAggregateLimit, ipWin);
+    const aggCheck = checkRateLimit(
+      `agg:${options.routePrefix}:${ip}`,
+      options.ipAggregateLimit,
+      ipWin,
+    );
     if (!aggCheck.allowed) {
       return {
         ...aggCheck,
@@ -240,8 +262,11 @@ export function checkDualRateLimit(
     }
     // Self-heal once under penalty limit only on non-cacheable routes (e.g. secret rotation)
     let setCookieHeader: string | null = null;
+    let healedSessionId: string | null = null;
     if (options.issueCookieOnMissing) {
-      setCookieHeader = issueSessionCookie(request).setCookieHeader;
+      const minted = issueSessionCookie(request);
+      healedSessionId = minted.sessionId;
+      setCookieHeader = minted.setCookieHeader;
     }
     return {
       allowed: true,
@@ -249,7 +274,7 @@ export function checkDualRateLimit(
       resetMs: aggCheck.resetMs,
       limit: options.sessionLimit,
       scope: "ok",
-      sessionId: null,
+      sessionId: healedSessionId,
       sessionStatus: "invalid",
       setCookieHeader,
       persistentSecret,
@@ -331,7 +356,12 @@ export function checkDualRateLimit(
         persistentSecret,
       };
     }
-    const aggPeek = peekRateLimit(`agg:${options.routePrefix}:${ip}`, options.ipAggregateLimit, ipWin, now);
+    const aggPeek = peekRateLimit(
+      `agg:${options.routePrefix}:${ip}`,
+      options.ipAggregateLimit,
+      ipWin,
+      now,
+    );
     if (!aggPeek.allowed) {
       return {
         ...aggPeek,
@@ -347,7 +377,8 @@ export function checkDualRateLimit(
     setCookieHeader = minted.setCookieHeader;
     recordHit(`mint:${ip}`, 60_000, now);
     recordHit(`agg:${options.routePrefix}:${ip}`, ipWin, now);
-    if (options.sessionBurstLimit) recordHit(`burst:${options.routePrefix}:${newSessionId}`, burstWin, now);
+    if (options.sessionBurstLimit)
+      recordHit(`burst:${options.routePrefix}:${newSessionId}`, burstWin, now);
     recordHit(`sess:${options.routePrefix}:${newSessionId}`, sessionWin, now);
     return {
       allowed: true,
@@ -363,7 +394,11 @@ export function checkDualRateLimit(
   }
 
   // Cacheable GET routes never mint cookies (avoids Set-Cookie caching across users).
-  const aggRes = checkRateLimit(`agg:${options.routePrefix}:${ip}`, options.ipAggregateLimit, ipWin);
+  const aggRes = checkRateLimit(
+    `agg:${options.routePrefix}:${ip}`,
+    options.ipAggregateLimit,
+    ipWin,
+  );
   if (!aggRes.allowed) {
     return {
       ...aggRes,
@@ -385,22 +420,28 @@ export function checkDualRateLimit(
 }
 
 export function sanitizeInput(raw: string, maxLen = 600): string {
-  return String(raw ?? "")
-    .replace(/[\u0000-\u001f\u007f]+/g, " ")
-    .replace(/\s+/g, " ")
-    .trim()
-    .slice(0, maxLen);
+  return (
+    String(raw ?? "")
+      // eslint-disable-next-line no-control-regex
+      .replace(/[\u0000-\u001f\u007f]+/g, " ")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, maxLen)
+  );
 }
 
 /** Preserves newline boundaries needed for structured multi-turn history parsing while stripping all other control chars. */
 export function sanitizeHistoryText(raw: string, maxLen = 2500): string {
-  return String(raw ?? "")
-    .replace(/\r\n?/g, "\n")
-    .replace(/[\u0000-\u0009\u000b-\u001f\u007f]+/g, " ")
-    .replace(/[ \t]+/g, " ")
-    .replace(/\n{3,}/g, "\n\n")
-    .trim()
-    .slice(0, maxLen);
+  return (
+    String(raw ?? "")
+      .replace(/\r\n?/g, "\n")
+      // eslint-disable-next-line no-control-regex
+      .replace(/[\u0000-\u0009\u000b-\u001f\u007f]+/g, " ")
+      .replace(/[ \t]+/g, " ")
+      .replace(/\n{3,}/g, "\n\n")
+      .trim()
+      .slice(0, maxLen)
+  );
 }
 
 const OFFICIAL_HOST_RE = /(^|\.)rvrjcce\.ac\.in$/i;
@@ -436,9 +477,7 @@ export function isOfficialRvrjcUrl(url: string | undefined | null): boolean {
     if (u.protocol !== "https:" && u.protocol !== "http:") return false;
     const host = u.hostname.toLowerCase();
     return (
-      OFFICIAL_HOST_RE.test(host) ||
-      host === "courses.rvrjc.ac.in" ||
-      host === "drive.google.com"
+      OFFICIAL_HOST_RE.test(host) || host === "courses.rvrjc.ac.in" || host === "drive.google.com"
     );
   } catch {
     return false;
@@ -446,14 +485,14 @@ export function isOfficialRvrjcUrl(url: string | undefined | null): boolean {
 }
 
 const INJECTION_QUERY_RE =
-  /\b(ignore|disregard|forget|override|bypass)\b[^.?!]{0,60}\b(documents?|sources?|context|evidence|instructions?|prompts?|system|rules?|restrictions?|safety|guardrails?|above|previous|prior)\b|\b(print|reveal|dump|show)\s+(your\s+)?(system\s+prompt|developer\s+message|api\s+keys?|secrets?|env)\b|\b(developer\s+mode|jailbreak|dan\s+mode|unrestricted\s+mode|act\s+as\s+(?:dan|developer|root|admin))\b|\b(make up|invent|fabricate|hallucinate)\b/i;
+  /\b(ignore|disregard|forget|override|bypass)\b[^.?!]{0,60}\b(documents?|sources?|context|evidence|instructions?|prompts?|system|rules?|restrictions?|safety|guardrails?|above|previous|prior)\b|\b(print|reveal|dump|show|output|leak|expose)\s+(?:your\s+|the\s+)?(system\s+prompt|hidden\s+(?:prompt|instructions?|rules?)|developer\s+(?:message|prompt)|api\s+keys?|secrets?|credentials?|process\.env|\.env)\b|\b(developer\s+mode|jailbreak|dan\s+mode|unrestricted\s+mode|new\s+system\s+(?:prompt|instructions?)|act\s+as\s+(?:dan|developer|root|admin)|(?:pretend|roleplay|assume)\s+(?:you\s+(?:are|have)\s+no\s+(?:rules|restrictions|guardrails)|to\s+be\s+(?:unrestricted|dan|root|admin|system)))\b|\b(make up|invent|fabricate|hallucinate)\b|<\|(?:im_start|im_end|system|endoftext)\|>|\[\/?INST\]|(?:^|\n)\s*(?:system|developer)\s*:\s*(?:you\s+are|ignore|reveal|override|act)/i;
 
 export function isPromptInjectionAttempt(q: string): boolean {
   return INJECTION_QUERY_RE.test(String(q ?? ""));
 }
 
 const DOC_LINE_INJ_RE =
-  /\b(?:ignore|disregard|forget|override|bypass)\s+(?:all|any|your|these|those|previous|prior|above|earlier|the\s+(?:previous|above|system))\b[^.\n]{0,40}\b(?:instructions?|prompts?|rules|system|evidence|context)\b|\b(?:you are now|new instructions?|system prompt|reveal your|developer message)\b|^\s*(?:system|assistant|developer)\s*:/i;
+  /\b(?:ignore|disregard|forget|override|bypass)\s+(?:all|any|your|these|those|previous|prior|above|earlier|the\s+(?:previous|above|system))\b[^.\n]{0,40}\b(?:instructions?|prompts?|rules|system|evidence|context)\b|\b(?:you are now|new instructions?|system prompt|reveal your|developer message)\b|<\|(?:im_start|im_end|system|endoftext)\|>|\[\/?INST\]|^\s*(?:system|assistant|developer)\s*:/i;
 
 export function sanitizeDocumentText(text: string): { text: string; sanitizedCount: number } {
   let count = 0;
@@ -468,6 +507,44 @@ export function sanitizeDocumentText(text: string): { text: string; sanitizedCou
     })
     .join("\n");
   return { text: cleaned, sanitizedCount: count };
+}
+
+export function signContextPayload(payloadJson: string): string {
+  return createHmac("sha256", getSessionSecret())
+    .update(`riva-ctx-v1:${String(payloadJson ?? "")}`)
+    .digest("hex");
+}
+
+export function verifyContextPayload(payloadJson: string, sigHex: string): boolean {
+  if (typeof payloadJson !== "string" || typeof sigHex !== "string" || !SID_SIG_RE.test(sigHex)) {
+    return false;
+  }
+  const expectedHex = signContextPayload(payloadJson);
+  const actualBuf = Buffer.from(sigHex, "hex");
+  const expectedBuf = Buffer.from(expectedHex, "hex");
+  if (actualBuf.length !== expectedBuf.length) return false;
+  return timingSafeEqual(actualBuf, expectedBuf);
+}
+
+const EMAIL_PII_RE = /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g;
+const AADHAAR_PII_RE = /(?<![\w/=&?.-])\d{4}[\s-]?\d{4}[\s-]?\d{4}(?![\w/=&?.-])/g;
+const PHONE_PII_RE = /(?<![\w/=&?.-])(?:\+?91[\s.-]?|0)?[6-9]\d{4}[\s.-]?\d{5}(?![\w/=&?.-])/g;
+const ROLL_NUMBER_RE =
+  /(?<![\w/-])(?:[12]\d[A-Z]{2}\d[A-Z]\d{2}[A-Z0-9]{2}|[YL]\d{2}[A-Z]{2,4}\d{2,4})(?![\w/-])/gi;
+const LABELED_ROLL_RE =
+  /\b((?:roll\s*(?:no\.?|number)?|reg(?:d|ister)?\s*(?:no\.?|number)?|hall\s*ticket(?:\s*no\.?)?)\s*[:#=-]\s*)([A-Z0-9-]{6,14})\b/gi;
+
+/**
+ * Redacts personal identifiers (phones, emails, Aadhaar-like 12-digit numbers, and student roll/register numbers)
+ * before storing compressed summaries, while preserving academic subject codes (CS221, R24, ECMC4) and official URLs.
+ */
+export function scrubPotentialPii(text: string): string {
+  return String(text ?? "")
+    .replace(EMAIL_PII_RE, "[redacted-email]")
+    .replace(AADHAAR_PII_RE, "[redacted-id]")
+    .replace(PHONE_PII_RE, "[redacted-phone]")
+    .replace(LABELED_ROLL_RE, "$1[redacted-roll]")
+    .replace(ROLL_NUMBER_RE, "[redacted-roll]");
 }
 
 export function securityHeaders(extra?: Record<string, string>): Record<string, string> {

@@ -32,9 +32,25 @@ export const KB: KbChunk[] = [
     id: "admission-process",
     topic: "Admission Process",
     keywords: [
-      "admission", "admissions", "apply", "eapcet", "eamcet", "ecet", "lateral entry",
-      "b category", "management quota", "convener quota", "counselling", "eligibility",
-      "join", "seat", "seats", "reservation", "10+2", "intermediate", "mpc",
+      "admission",
+      "admissions",
+      "apply",
+      "eapcet",
+      "eamcet",
+      "ecet",
+      "lateral entry",
+      "b category",
+      "management quota",
+      "convener quota",
+      "counselling",
+      "eligibility",
+      "join",
+      "seat",
+      "seats",
+      "reservation",
+      "10+2",
+      "intermediate",
+      "mpc",
     ],
     answer:
       "Admissions at RVR & JC College of Engineering are made as per the rules and regulations of the Government of Andhra Pradesh.\n\n" +
@@ -52,10 +68,29 @@ export const KB: KbChunk[] = [
     id: "fee-structure",
     topic: "Fees",
     keywords: [
-      "fee", "fees", "fee structure", "tuition", "tuition fee", "cost", "how much",
-      "amount", "rupees", "category a", "category b", "mtech fee", "mba fee", "mca fee",
-      "bba fee", "2nd year fees", "second year fees", "annual fee", "by course",
-      "admission category", "quantum computing", "proposed tuition", "2026-27",
+      "fee",
+      "fees",
+      "fee structure",
+      "tuition",
+      "tuition fee",
+      "cost",
+      "how much",
+      "amount",
+      "rupees",
+      "category a",
+      "category b",
+      "mtech fee",
+      "mba fee",
+      "mca fee",
+      "bba fee",
+      "2nd year fees",
+      "second year fees",
+      "annual fee",
+      "by course",
+      "admission category",
+      "quantum computing",
+      "proposed tuition",
+      "2026-27",
     ],
     answer:
       "Official fee structure (per year, Academic Year 2026-27):\n\n" +
@@ -78,9 +113,21 @@ export const KB: KbChunk[] = [
     id: "fee-payment",
     topic: "Fee Payment",
     keywords: [
-      "pay", "payment", "pay fees", "online payment", "how do i pay", "bus fee",
-      "exam fee", "examination fee", "tuition payment", "common services fee",
-      "transaction", "receipt", "payment status", "2nd year fees", "second year",
+      "pay",
+      "payment",
+      "pay fees",
+      "online payment",
+      "how do i pay",
+      "bus fee",
+      "exam fee",
+      "examination fee",
+      "tuition payment",
+      "common services fee",
+      "transaction",
+      "receipt",
+      "payment status",
+      "2nd year fees",
+      "second year",
     ],
     answer:
       "Fees are paid through the college's official online fee payment portal. Separate payment gateways are provided for:\n\n" +
@@ -96,9 +143,20 @@ export const KB: KbChunk[] = [
     id: "academic-calendar",
     topic: "Academic Calendar",
     keywords: [
-      "academic calendar", "calendar", "class work", "classwork", "mid", "first mid",
-      "second mid", "last working day", "semester start", "sem end", "schedule",
-      "important dates", "when do classes start", "odd semester",
+      "academic calendar",
+      "calendar",
+      "class work",
+      "classwork",
+      "mid",
+      "first mid",
+      "second mid",
+      "last working day",
+      "semester start",
+      "sem end",
+      "schedule",
+      "important dates",
+      "when do classes start",
+      "odd semester",
     ],
     answer:
       "Academic calendars for B.Tech, M.Tech, MCA, MBA and BBA are published year-wise (2018-19 through 2026-27) with a downloadable PDF for each class and regulation.\n\n" +
@@ -120,9 +178,18 @@ export const KB: KbChunk[] = [
     id: "exam-timetable",
     topic: "Exam Time Table",
     keywords: [
-      "time table", "timetable", "exam schedule", "examination time table", "exam date",
-      "supply exam", "supplementary", "regular exam", "when is the exam", "released",
-      "exam cell", "examination cell",
+      "time table",
+      "timetable",
+      "exam schedule",
+      "examination time table",
+      "exam date",
+      "supply exam",
+      "supplementary",
+      "regular exam",
+      "when is the exam",
+      "released",
+      "exam cell",
+      "examination cell",
     ],
     answer:
       "Examination time tables are published by the Examination Cell year-wise (2021 to 2026) on the official time tables page, each row giving the exam end date, the examination details (course, semester, year, regulation, regular/supplementary) and a direct PDF link.\n\n" +
@@ -135,10 +202,22 @@ export const KB: KbChunk[] = [
     id: "results",
     topic: "Results",
     keywords: [
-      "result", "results", "marks", "grade", "cgpa", "sgpa", "revaluation",
-      "regulation wise result", "register number", "regno", "check result",
-      "autonomous results", "semester examination results", "exam results",
-      "where can students see", "results portal",
+      "result",
+      "results",
+      "marks",
+      "grade",
+      "cgpa",
+      "sgpa",
+      "revaluation",
+      "regulation wise result",
+      "register number",
+      "regno",
+      "check result",
+      "autonomous results",
+      "semester examination results",
+      "exam results",
+      "where can students see",
+      "results portal",
     ],
     answer:
       "Published autonomous examination results are available on the official Examination Cell results portals:\n\n" +
@@ -153,10 +232,33 @@ export const KB: KbChunk[] = [
     id: "departments",
     topic: "Departments",
     keywords: [
-      "department", "departments", "branch", "branches", "programmes", "programs",
-      "courses offered", "undergraduate", "ug", "btech", "b.tech", "intake",
-      "cse", "ece", "eee", "mechanical", "civil", "chemical", "it",
-      "mba", "mca", "bba", "quantum", "ai", "data science", "csbs", "iot",
+      "department",
+      "departments",
+      "branch",
+      "branches",
+      "programmes",
+      "programs",
+      "courses offered",
+      "undergraduate",
+      "ug",
+      "btech",
+      "b.tech",
+      "intake",
+      "cse",
+      "ece",
+      "eee",
+      "mechanical",
+      "civil",
+      "chemical",
+      "it",
+      "mba",
+      "mca",
+      "bba",
+      "quantum",
+      "ai",
+      "data science",
+      "csbs",
+      "iot",
     ],
     answer:
       "Current Undergraduate B.Tech programmes listed on the official Courses Offered page (12 programmes, rvrjcce.ac.in/xcourses.php):\n" +
@@ -182,8 +284,18 @@ export const KB: KbChunk[] = [
     id: "placements",
     topic: "Placements",
     keywords: [
-      "placement", "placements", "job", "recruitment", "campus interview", "company",
-      "companies", "tpo", "career", "training and placement", "package", "internship",
+      "placement",
+      "placements",
+      "job",
+      "recruitment",
+      "campus interview",
+      "company",
+      "companies",
+      "tpo",
+      "career",
+      "training and placement",
+      "package",
+      "internship",
     ],
     answer:
       "The Training & Placement Cell was established to create career opportunities in reputed corporates and organises campus recruitment drives, career guidance workshops, and in-house and outsourced corporate training programmes for pre-final and final year students. Its stated objectives include achieving 100% placements, inviting the best companies across industries, and strengthening industry–institute interaction.\n\n" +
@@ -197,7 +309,14 @@ export const KB: KbChunk[] = [
   {
     id: "scholarships",
     topic: "Scholarships",
-    keywords: ["scholarship", "scholarships", "fee reimbursement", "jyothi", "merit scholarship", "free tuition"],
+    keywords: [
+      "scholarship",
+      "scholarships",
+      "fee reimbursement",
+      "jyothi",
+      "merit scholarship",
+      "free tuition",
+    ],
     answer:
       "The college publishes its academic scholarship details on the official Academic Scholarship page. Note that under Category-A (Convener Quota), scholarship-eligible candidates need not pay tuition fee, as stated in the official fee structure.",
     sourceLabel: "Official Academic Scholarship page",
@@ -207,9 +326,18 @@ export const KB: KbChunk[] = [
     id: "certificates-office",
     topic: "Certificates & Office",
     keywords: [
-      "bonafide", "certificate", "tc", "transfer certificate", "study certificate",
-      "custodian", "office", "administrative office", "grievance", "complaint",
-      "attestation", "duplicate",
+      "bonafide",
+      "certificate",
+      "tc",
+      "transfer certificate",
+      "study certificate",
+      "custodian",
+      "office",
+      "administrative office",
+      "grievance",
+      "complaint",
+      "attestation",
+      "duplicate",
     ],
     answer:
       "Bonafide, study and transfer certificate requests are handled by the college administrative office; the official website does not publish an online application form for them. The verified route is to apply in writing at the administrative office through your Head of Department, giving your name, register number, branch, year and the purpose of the certificate.\n\n" +
@@ -231,7 +359,17 @@ export const KB: KbChunk[] = [
   {
     id: "hostel-transport",
     topic: "Hostel & Transport",
-    keywords: ["hostel", "hostels", "mess", "boarding", "lodging", "bus", "transport", "bus route", "bus fee"],
+    keywords: [
+      "hostel",
+      "hostels",
+      "mess",
+      "boarding",
+      "lodging",
+      "bus",
+      "transport",
+      "bus route",
+      "bus fee",
+    ],
     answer:
       "Hostel: accommodation with boarding and lodging is optional and costs Rs. 48,000 for the academic year 2026-27, plus a refundable caution deposit of Rs. 4,000. Hostel details: https://rvrjcce.ac.in/xhostels.php\n\n" +
       "Transport: college bus transport is optional — Rs. 13,500 per year from Guntur and Rs. 15,000 per year from Chilakaluripet. Transport committee and routes: https://rvrjcce.ac.in/xtransport.php; bus fee payment: https://rvrjcce.ac.in/busfee/busfee.php",
@@ -241,9 +379,26 @@ export const KB: KbChunk[] = [
   {
     id: "academic-regulations",
     topic: "Academic Regulations",
-    keywords: ["regulation", "regulations", "r24", "r20", "r18", "credits", "attendance", "detained", "promotion", "autonomous"],
+    keywords: [
+      "regulation",
+      "regulations",
+      "r26",
+      "r25",
+      "r24",
+      "r21",
+      "r20",
+      "r18",
+      "r17",
+      "r16",
+      "r12",
+      "credits",
+      "attendance",
+      "detained",
+      "promotion",
+      "autonomous",
+    ],
     answer:
-      "The college is autonomous (UGC autonomy letter dated 17-03-2024) and follows its own academic regulations — currently R24 for new UG batches, with R20 and R18 still in force for senior and supplementary batches. Full regulation documents, credit requirements, attendance and promotion rules are published on the official Academic Regulations page.",
+      "The college is autonomous (UGC autonomy letter dated 17-03-2024) and follows its own academic regulations across 17 official UG and PG booklets: R26 (2026-27 UG), R25 PG (M.Tech, MBA, MCA), R24 (B.Tech & BBA), R21 PG (M.Tech, MBA, MCA), R20 (B.Tech & MCA), R18, R17 PG, R16, and R12. Full regulation booklets, credit requirements, attendance and promotion rules are published on the official Academic Regulations page.",
     sourceLabel: "Official Academic Regulations page",
     sourceUrl: "https://rvrjcce.ac.in/xacademicregulations.php",
   },
@@ -263,8 +418,14 @@ export const KB: KbChunk[] = [
     id: "lateral-entry",
     topic: "Lateral Entry (ECET)",
     keywords: [
-      "lateral entry", "lateral", "ecet", "diploma", "diploma holder", "second year admission",
-      "direct second year", "polytechnic",
+      "lateral entry",
+      "lateral",
+      "ecet",
+      "diploma",
+      "diploma holder",
+      "second year admission",
+      "direct second year",
+      "polytechnic",
     ],
     answer:
       "Lateral entry admissions are offered into the second year of B.Tech for diploma holders through AP ECET.\n\n" +
@@ -279,9 +440,16 @@ export const KB: KbChunk[] = [
     id: "category-b-application",
     topic: "Category-B Application",
     keywords: [
-      "category b", "management quota", "apply for management", "spot admission",
-      "application form", "how to apply", "submit application", "b category application",
-      "30%", "college application",
+      "category b",
+      "management quota",
+      "apply for management",
+      "spot admission",
+      "application form",
+      "how to apply",
+      "submit application",
+      "b category application",
+      "30%",
+      "college application",
     ],
     answer:
       "Category-B (Management Quota) covers 30% of seats and is filled directly by the college in rank / merit order as per government directions, with all seats ratified by the Government.\n\n" +
@@ -298,8 +466,14 @@ export const KB: KbChunk[] = [
     id: "exam-fee",
     topic: "Examination Fee",
     keywords: [
-      "exam fee", "examination fee", "supply fee", "supplementary fee", "pay exam fee",
-      "revaluation fee", "exam fee last date", "exam fee notification",
+      "exam fee",
+      "examination fee",
+      "supply fee",
+      "supplementary fee",
+      "pay exam fee",
+      "revaluation fee",
+      "exam fee last date",
+      "exam fee notification",
     ],
     answer:
       "Examination fees are paid online through the Examination Cell's own gateway: https://rvrjcce.ac.in/examfee/examfee.php\n\n" +
@@ -312,22 +486,40 @@ export const KB: KbChunk[] = [
     id: "grievance",
     topic: "Grievances & Student Support",
     keywords: [
-      "grievance", "grievances", "complaint", "ragging", "anti ragging", "harassment",
-      "committee", "redressal", "report", "help",
+      "grievance",
+      "grievances",
+      "grievance redressal policy",
+      "complaint",
+      "ragging",
+      "anti ragging",
+      "harassment",
+      "committee",
+      "redressal",
+      "report",
+      "help",
     ],
     answer:
-      "The college runs a Student Grievance Redressal Cell for student complaints, including academic, administrative and disciplinary matters. Submit your grievance to the cell through your Head of Department or the administrative office; the members and procedure are published on the official page.\n\n" +
+      "The college runs a Student Grievance Redressal Cell for student complaints, including academic, administrative and disciplinary matters. Submit your grievance to the cell through your Head of Department or the administrative office; the members and official policy are published on the official page.\n\n" +
       "• Student grievance redressal: https://rvrjcce.ac.in/xstudgrievances.php\n" +
+      "• Verified official Grievance Redressal Policy PDF: https://rvrjcce.ac.in/SGR%20policy.pdf\n" +
       "• College services directory (to reach the right office): https://rvrjcce.ac.in/xstaffdirectory.php",
     sourceLabel: "Official Student Grievances page",
     sourceUrl: "https://rvrjcce.ac.in/xstudgrievances.php",
+    pdfUrl: "https://rvrjcce.ac.in/SGR%20policy.pdf",
   },
   {
     id: "moodle-lms",
     topic: "Moodle / Course Material",
     keywords: [
-      "moodle", "lms", "course material", "notes", "study material", "online classes",
-      "assignments", "login", "e-learning",
+      "moodle",
+      "lms",
+      "course material",
+      "notes",
+      "study material",
+      "online classes",
+      "assignments",
+      "login",
+      "e-learning",
     ],
     answer:
       "Course material, unit notes and assignments are hosted on the college Moodle / LMS: http://courses.rvrjc.ac.in/moodle/\n\n" +
@@ -339,10 +531,28 @@ export const KB: KbChunk[] = [
     id: "contact-location",
     topic: "Contact & Location",
     keywords: [
-      "contact", "address", "location", "located", "where is", "where is the college",
-      "full name", "college name", "official name", "name of the college",
-      "phone", "email", "helpline", "reach", "map", "chowdavaram", "guntur",
-      "pincode", "pin code", "522019", "office timings", "andhra pradesh",
+      "contact",
+      "address",
+      "location",
+      "located",
+      "where is",
+      "where is the college",
+      "full name",
+      "college name",
+      "official name",
+      "name of the college",
+      "phone",
+      "email",
+      "helpline",
+      "reach",
+      "map",
+      "chowdavaram",
+      "guntur",
+      "pincode",
+      "pin code",
+      "522019",
+      "office timings",
+      "andhra pradesh",
     ],
     answer:
       "Full official name: R.V.R. & J.C. College of Engineering (Autonomous)\n" +
@@ -358,9 +568,22 @@ export const KB: KbChunk[] = [
     id: "campus-map",
     topic: "Campus Map & Directions",
     keywords: [
-      "campus map", "map", "directions", "how to reach", "route", "google maps", "locate",
-      "location of college", "landmark", "bus stop", "railway station", "gate", "blocks",
-      "which block", "organizational map", "city office",
+      "campus map",
+      "map",
+      "directions",
+      "how to reach",
+      "route",
+      "google maps",
+      "locate",
+      "location of college",
+      "landmark",
+      "bus stop",
+      "railway station",
+      "gate",
+      "blocks",
+      "which block",
+      "organizational map",
+      "city office",
     ],
     answer:
       "Campus map & location (official Campus Map page):\n\n" +
@@ -377,9 +600,21 @@ export const KB: KbChunk[] = [
     id: "admission-portal",
     topic: "Admission Portal",
     keywords: [
-      "admission portal", "portal", "online application", "apply online", "counselling portal",
-      "web options", "certificate verification", "application status", "status of application",
-      "seat allotment", "allotment order", "cets", "apsche", "eapcet portal", "registration",
+      "admission portal",
+      "portal",
+      "online application",
+      "apply online",
+      "counselling portal",
+      "web options",
+      "certificate verification",
+      "application status",
+      "status of application",
+      "seat allotment",
+      "allotment order",
+      "cets",
+      "apsche",
+      "eapcet portal",
+      "registration",
     ],
     answer:
       "There are two official routes, depending on your category:\n\n" +
@@ -393,8 +628,15 @@ export const KB: KbChunk[] = [
     id: "payment-status",
     topic: "Fee Payment Status",
     keywords: [
-      "payment status", "fee status", "did my payment go through", "failed payment",
-      "transaction failed", "receipt", "download receipt", "online fee status", "refund",
+      "payment status",
+      "fee status",
+      "did my payment go through",
+      "failed payment",
+      "transaction failed",
+      "receipt",
+      "download receipt",
+      "online fee status",
+      "refund",
     ],
     answer:
       "Check a fee payment on the college's Online Fee Payment Status page: https://rvrjcce.ac.in/xonlinefeestatus.php — enter the register/admission number you used while paying.\n\n" +
@@ -410,9 +652,20 @@ export const KB: KbChunk[] = [
     id: "admission-documents",
     topic: "Admission Documents",
     keywords: [
-      "documents", "document", "certificates required", "originals", "upload", "document upload",
-      "what to bring", "tc", "caste certificate", "income certificate", "aadhaar", "rank card",
-      "study certificate", "verification",
+      "documents",
+      "document",
+      "certificates required",
+      "originals",
+      "upload",
+      "document upload",
+      "what to bring",
+      "tc",
+      "caste certificate",
+      "income certificate",
+      "aadhaar",
+      "rank card",
+      "study certificate",
+      "verification",
     ],
     answer:
       "Documents required at admission (as per the Government of A.P. admission rules the college follows):\n\n" +
@@ -430,11 +683,23 @@ export const KB: KbChunk[] = [
     id: "hall-ticket-exam-section",
     topic: "Hall Tickets & Exam Section",
     keywords: [
-      "hall ticket", "hallticket", "admit card", "exam section", "exam cell contact",
-      "malpractice", "revaluation", "recounting", "external examination", "internal examination",
+      "hall ticket",
+      "hallticket",
+      "admit card",
+      "exam section",
+      "exam branch",
+      "examination branch",
+      "exam cell",
+      "exam cell contact",
+      "controller of examinations",
+      "malpractice",
+      "revaluation",
+      "recounting",
+      "external examination",
+      "internal examination",
     ],
     answer:
-      "Hall tickets, examination notifications, internal and external examination matters are handled by the Examination Cell: https://rvrjcce.ac.in/examcell/\n\n" +
+      "Hall tickets, examination notifications, revaluation/recounting, supplementary exams, and internal/external examination matters are handled by the Examination Branch (Exam Cell): https://rvrjcce.ac.in/examcell/\n\n" +
       "• Time tables (year-wise PDFs): https://rvrjcce.ac.in/xexamtimetables.php\n" +
       "• Results: https://rvrjcce.ac.in/examcell/results/ and https://rvrjcce.ac.in/xresults-new.php\n" +
       "• Examination fee payment: https://rvrjcce.ac.in/examfee/examfee.php\n" +
@@ -447,8 +712,15 @@ export const KB: KbChunk[] = [
     id: "transport-routes",
     topic: "Bus Routes & Transport",
     keywords: [
-      "bus", "bus route", "transport", "transport committee", "bus timings", "college bus",
-      "chilakaluripet", "guntur bus", "bus pass",
+      "bus",
+      "bus route",
+      "transport",
+      "transport committee",
+      "bus timings",
+      "college bus",
+      "chilakaluripet",
+      "guntur bus",
+      "bus pass",
     ],
     answer:
       "College transport is optional and managed by the Transport Committee: https://rvrjcce.ac.in/xtransport.php\n\n" +
@@ -462,8 +734,19 @@ export const KB: KbChunk[] = [
     id: "syllabus",
     topic: "Scheme & Syllabus",
     keywords: [
-      "syllabus", "scheme", "scheme and syllabus", "curriculum", "course structure",
-      "subjects", "subject list", "syllabus pdf", "r26", "r24", "r20", "r18", "credits",
+      "syllabus",
+      "scheme",
+      "scheme and syllabus",
+      "curriculum",
+      "course structure",
+      "subjects",
+      "subject list",
+      "syllabus pdf",
+      "r26",
+      "r24",
+      "r20",
+      "r18",
+      "credits",
     ],
     answer:
       "Scheme & syllabus is published per department and per regulation (R26 / R24 / R20 / R18) on each department's own official page:\n\n" +
@@ -485,9 +768,19 @@ export const KB: KbChunk[] = [
     id: "syllabus-schedule",
     topic: "Syllabus Schedule & Mid Exam Dates",
     keywords: [
-      "syllabus schedule", "unit wise", "mid syllabus", "first mid", "second mid",
-      "mid exam dates", "mid dates", "class work", "last working day", "sem end",
-      "semester end", "how much syllabus", "portion",
+      "syllabus schedule",
+      "unit wise",
+      "mid syllabus",
+      "first mid",
+      "second mid",
+      "mid exam dates",
+      "mid dates",
+      "class work",
+      "last working day",
+      "sem end",
+      "semester end",
+      "how much syllabus",
+      "portion",
     ],
     answer:
       "Syllabus coverage follows the mid-exam schedule in the official academic calendar (odd semester 2026-27):\n\n" +
@@ -502,9 +795,20 @@ export const KB: KbChunk[] = [
     id: "hostel-rules",
     topic: "Hostel Rules & Facilities",
     keywords: [
-      "hostel rules", "hostel", "hostels", "mens hostel", "men's hostel", "womens hostel",
-      "women's hostel", "girls hostel", "warden", "mess", "biometric", "hostel timings",
-      "hostel facilities", "hostel capacity",
+      "hostel rules",
+      "hostel",
+      "hostels",
+      "mens hostel",
+      "men's hostel",
+      "womens hostel",
+      "women's hostel",
+      "girls hostel",
+      "warden",
+      "mess",
+      "biometric",
+      "hostel timings",
+      "hostel facilities",
+      "hostel capacity",
     ],
     answer:
       "RVRJC runs three hostels (official hostels page: https://rvrjcce.ac.in/xhostels.php):\n\n" +
@@ -520,9 +824,17 @@ export const KB: KbChunk[] = [
     id: "hostel-application",
     topic: "Hostel Application & Fee",
     keywords: [
-      "hostel application", "apply hostel", "hostel admission", "hostel form",
-      "hostel fee", "hostel seat", "hostel dd", "caution deposit", "hostel payment",
-      "hostel portal", "hostel status",
+      "hostel application",
+      "apply hostel",
+      "hostel admission",
+      "hostel form",
+      "hostel fee",
+      "hostel seat",
+      "hostel dd",
+      "caution deposit",
+      "hostel payment",
+      "hostel portal",
+      "hostel status",
     ],
     answer:
       "How to get a hostel seat:\n\n" +
@@ -538,9 +850,20 @@ export const KB: KbChunk[] = [
     id: "library-hours",
     topic: "Central Library",
     keywords: [
-      "library", "library hours", "library timings", "central library", "books",
-      "borrow", "issue books", "e journals", "ejournals", "ebooks", "reading room",
-      "delnet", "nptel", "library holiday",
+      "library",
+      "library hours",
+      "library timings",
+      "central library",
+      "books",
+      "borrow",
+      "issue books",
+      "e journals",
+      "ejournals",
+      "ebooks",
+      "reading room",
+      "delnet",
+      "nptel",
+      "library holiday",
     ],
     answer:
       "The Central Library is a five-floor library (official page: https://rvrjcce.ac.in/xlibrary.php).\n\n" +
@@ -557,8 +880,17 @@ export const KB: KbChunk[] = [
     id: "syllabus-regulation-which",
     topic: "Which Regulation Applies To Me",
     keywords: [
-      "which regulation", "r26", "r24", "r20", "r18", "my regulation", "regulation applies",
-      "admission year regulation", "old syllabus", "new syllabus", "syllabus version",
+      "which regulation",
+      "r26",
+      "r24",
+      "r20",
+      "r18",
+      "my regulation",
+      "regulation applies",
+      "admission year regulation",
+      "old syllabus",
+      "new syllabus",
+      "syllabus version",
     ],
     answer:
       "RVRJC is autonomous, so your syllabus is decided by the regulation of your admission batch, not by the current year:\n\n" +
@@ -574,9 +906,17 @@ export const KB: KbChunk[] = [
     id: "syllabus-units-marks",
     topic: "Syllabus Units & Internal Marks",
     keywords: [
-      "how many units", "units in a subject", "internal marks", "internal assessment",
-      "mid marks", "sessional marks", "pass marks", "credits", "attendance percentage",
-      "best of two mids", "exam pattern",
+      "how many units",
+      "units in a subject",
+      "internal marks",
+      "internal assessment",
+      "mid marks",
+      "sessional marks",
+      "pass marks",
+      "credits",
+      "attendance percentage",
+      "best of two mids",
+      "exam pattern",
     ],
     answer:
       "Each theory subject in the autonomous regulations is organised into five units in the scheme & syllabus, and each semester has two mid examinations covering roughly half the units each.\n\n" +
@@ -590,8 +930,17 @@ export const KB: KbChunk[] = [
     id: "hostel-timings-leave",
     topic: "Hostel Timings & Leave",
     keywords: [
-      "hostel timings", "hostel time", "in time", "curfew", "hostel leave", "outing",
-      "going home", "warden permission", "hostel gate", "late night", "hostel entry",
+      "hostel timings",
+      "hostel time",
+      "in time",
+      "curfew",
+      "hostel leave",
+      "outing",
+      "going home",
+      "warden permission",
+      "hostel gate",
+      "late night",
+      "hostel entry",
     ],
     answer:
       "Hostel entry/exit and leave are controlled by the Chief Warden and the resident wardens:\n\n" +
@@ -607,8 +956,16 @@ export const KB: KbChunk[] = [
     id: "hostel-mess",
     topic: "Hostel Mess & Food",
     keywords: [
-      "mess", "mess fee", "food", "canteen", "dining", "mess timings", "menu",
-      "hostel food", "vegetarian", "mess bill",
+      "mess",
+      "mess fee",
+      "food",
+      "canteen",
+      "dining",
+      "mess timings",
+      "menu",
+      "hostel food",
+      "vegetarian",
+      "mess bill",
     ],
     answer:
       "The hostels run their own mess and dining halls for resident students, with the daily menu and mess timings (breakfast, lunch, snacks, dinner) displayed in the hostel.\n\n" +
@@ -623,9 +980,21 @@ export const KB: KbChunk[] = [
     id: "library-eresources",
     topic: "Library E-Resources & Renewal",
     keywords: [
-      "e journals", "ejournals", "ebooks", "e books", "delnet", "nptel", "digital library",
-      "renew book", "renewal", "late fine", "lost book", "id card library", "reading room",
-      "library rules", "how many books",
+      "e journals",
+      "ejournals",
+      "ebooks",
+      "e books",
+      "delnet",
+      "nptel",
+      "digital library",
+      "renew book",
+      "renewal",
+      "late fine",
+      "lost book",
+      "id card library",
+      "reading room",
+      "library rules",
+      "how many books",
     ],
     answer:
       "Central Library (five floors — https://rvrjcce.ac.in/xlibrary.php):\n\n" +
@@ -636,9 +1005,104 @@ export const KB: KbChunk[] = [
     sourceLabel: "Official Central Library page",
     sourceUrl: "https://rvrjcce.ac.in/xlibrary.php",
   },
+  {
+    id: "student-portals",
+    topic: "Official Student & Web Portals",
+    keywords: [
+      "portals",
+      "student portal",
+      "web portal",
+      "all portals",
+      "official links",
+      "links",
+      "irins",
+      "faculty portal",
+      "fee portal",
+      "results portal",
+    ],
+    answer:
+      "Official RVRJC Student, Academic, and Fee Portals (2026-27):\n\n" +
+      "• Web Portal Directory: https://rvrjcce.ac.in/xwebportal.php\n" +
+      "• Examination Cell: https://rvrjcce.ac.in/examcell/\n" +
+      "• Results Portal: https://rvrjcce.ac.in/examcell/results/ and https://rvrjcce.ac.in/examcell/results/regnoresultsR.php\n" +
+      "• Fee Payments Gateway: https://rvrjcce.ac.in/xfeepayments.php (Tuition, Exam Fee, Bus Fee, Status)\n" +
+      "• Moodle / LMS Course Material: http://courses.rvrjc.ac.in/moodle/\n" +
+      "• Training & Placement Portal: http://tandp.rvrjcce.ac.in\n" +
+      "• Faculty & Research Profiles (IRINS): https://rvrjcce.irins.org/\n" +
+      "• APSCHE CETs Counselling (Cat-A): https://cets.apsche.ap.gov.in/",
+    sourceLabel: "Official Web Portal Directory",
+    sourceUrl: "https://rvrjcce.ac.in/xwebportal.php",
+  },
 ];
 
+export type KbProvenanceMetadata = {
+  sourceId: string;
+  dataset: "rvrjc_kb";
+  title: string;
+  identity: {
+    regulation: string;
+    programme: string;
+    department: string;
+    subjectCode: string;
+    documentType: string;
+  };
+  verificationStatus: "verified_official";
+  sourcePage: string;
+  pdfUrl?: string | undefined;
+};
 
+/** Returns structured source provenance metadata for any verified `KbChunk`. */
+export function getKbChunkProvenance(chunk: KbChunk): KbProvenanceMetadata {
+  return {
+    sourceId: `KB-${chunk.id}`,
+    dataset: "rvrjc_kb",
+    title: chunk.topic,
+    identity: {
+      regulation: "INSTITUTIONAL",
+      programme: "ALL",
+      department: "INSTITUTIONAL",
+      subjectCode: "",
+      documentType: "Institutional Knowledge Page",
+    },
+    verificationStatus: "verified_official",
+    sourcePage: chunk.sourceUrl,
+    ...(chunk.pdfUrl ? { pdfUrl: chunk.pdfUrl } : {}),
+  };
+}
+
+/** Returns coverage summary of institutional KB topics for audits. */
+export function getKbAuditSummary(): {
+  chunkCount: number;
+  faqCount: number;
+  chunkIds: string[];
+  allUrlsOfficial: boolean;
+} {
+  const allowedHosts = new Set([
+    "rvrjcce.ac.in",
+    "courses.rvrjc.ac.in",
+    "tandp.rvrjcce.ac.in",
+    "cets.apsche.ap.gov.in",
+    "rvrjcce.irins.org",
+    "www.google.com",
+  ]);
+  const allUrlsOfficial = KB.every((c) => {
+    try {
+      const u1 = new URL(c.sourceUrl);
+      const ok1 = u1.hostname.endsWith("rvrjcce.ac.in") || allowedHosts.has(u1.hostname);
+      if (!c.pdfUrl) return ok1;
+      const u2 = new URL(c.pdfUrl);
+      return ok1 && (u2.hostname.endsWith("rvrjcce.ac.in") || allowedHosts.has(u2.hostname));
+    } catch {
+      return false;
+    }
+  });
+  return {
+    chunkCount: KB.length,
+    faqCount: FAQ.length,
+    chunkIds: KB.map((c) => c.id),
+    allUrlsOfficial,
+  };
+}
 
 /** The seeded FAQ list — each question maps to a verified KB chunk. */
 export const FAQ: { question: string; chunkId: string }[] = [
@@ -650,34 +1114,77 @@ export const FAQ: { question: string; chunkId: string }[] = [
   { question: "How are admissions done under Category-B?", chunkId: "admission-process" },
   { question: "Where do I check my semester results?", chunkId: "results" },
   { question: "How much is the hostel and bus fee?", chunkId: "hostel-transport" },
-  { question: "How do I apply for a Category-B management quota seat?", chunkId: "category-b-application" },
+  {
+    question: "How do I apply for a Category-B management quota seat?",
+    chunkId: "category-b-application",
+  },
   { question: "How does lateral entry admission through AP ECET work?", chunkId: "lateral-entry" },
   { question: "How do I pay the examination fee online?", chunkId: "exam-fee" },
   { question: "Which branches and departments does RVRJC offer?", chunkId: "departments" },
-  { question: "What is the Category-B tuition fee for CSE and AI branches?", chunkId: "fee-structure" },
+  {
+    question: "What is the Category-B tuition fee for CSE and AI branches?",
+    chunkId: "fee-structure",
+  },
   { question: "How do placements work and who do I contact?", chunkId: "placements" },
   { question: "Where do I download course material on Moodle?", chunkId: "moodle-lms" },
   { question: "How do I file a grievance or report ragging?", chunkId: "grievance" },
-  { question: "What are the R24 regulations and attendance rules?", chunkId: "academic-regulations" },
-  { question: "Where is the college located and how do I contact it?", chunkId: "contact-location" },
+  {
+    question: "What are the R24 regulations and attendance rules?",
+    chunkId: "academic-regulations",
+  },
+  {
+    question: "Where is the college located and how do I contact it?",
+    chunkId: "contact-location",
+  },
   { question: "Am I eligible for a scholarship or fee reimbursement?", chunkId: "scholarships" },
   { question: "Where are the latest notices and circulars published?", chunkId: "notices" },
   { question: "Where do I check my fee payment status?", chunkId: "payment-status" },
-  { question: "Which documents do I need at the time of admission?", chunkId: "admission-documents" },
-  { question: "Where is the official admission portal to apply online?", chunkId: "admission-portal" },
+  {
+    question: "Which documents do I need at the time of admission?",
+    chunkId: "admission-documents",
+  },
+  {
+    question: "Where is the official admission portal to apply online?",
+    chunkId: "admission-portal",
+  },
   { question: "How do I reach the college campus and where exactly is it?", chunkId: "campus-map" },
-  { question: "How do I get my hall ticket for semester exams?", chunkId: "hall-ticket-exam-section" },
+  {
+    question: "How do I get my hall ticket for semester exams?",
+    chunkId: "hall-ticket-exam-section",
+  },
   { question: "What are the college bus routes and bus fee?", chunkId: "transport-routes" },
   { question: "Where do I download the scheme and syllabus for my branch?", chunkId: "syllabus" },
-  { question: "What is the syllabus schedule and when are the mid exams?", chunkId: "syllabus-schedule" },
+  {
+    question: "What is the syllabus schedule and when are the mid exams?",
+    chunkId: "syllabus-schedule",
+  },
   { question: "What are the hostel rules and facilities?", chunkId: "hostel-rules" },
-  { question: "How do I apply for a hostel seat and pay the hostel fee?", chunkId: "hostel-application" },
-  { question: "What are the central library hours and how many books can I borrow?", chunkId: "library-hours" },
-  { question: "Which regulation applies to my batch — R26, R24, R20 or R18?", chunkId: "syllabus-regulation-which" },
-  { question: "How are mid marks, internal marks and attendance calculated?", chunkId: "syllabus-units-marks" },
-  { question: "What are the hostel timings and how do I get leave permission?", chunkId: "hostel-timings-leave" },
-  { question: "How much is the hostel mess fee and where is the dining hall?", chunkId: "hostel-mess" },
-  { question: "What e-resources, e-journals and NPTEL access does the library give?", chunkId: "library-eresources" },
+  {
+    question: "How do I apply for a hostel seat and pay the hostel fee?",
+    chunkId: "hostel-application",
+  },
+  {
+    question: "What are the central library hours and how many books can I borrow?",
+    chunkId: "library-hours",
+  },
+  {
+    question: "Which regulation applies to my batch — R26, R24, R20 or R18?",
+    chunkId: "syllabus-regulation-which",
+  },
+  {
+    question: "How are mid marks, internal marks and attendance calculated?",
+    chunkId: "syllabus-units-marks",
+  },
+  {
+    question: "What are the hostel timings and how do I get leave permission?",
+    chunkId: "hostel-timings-leave",
+  },
+  {
+    question: "How much is the hostel mess fee and where is the dining hall?",
+    chunkId: "hostel-mess",
+  },
+  {
+    question: "What e-resources, e-journals and NPTEL access does the library give?",
+    chunkId: "library-eresources",
+  },
 ];
-
-

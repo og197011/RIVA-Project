@@ -1,16 +1,23 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
+  AlertTriangle,
   Bot,
+  Calendar,
+  Check,
+  ChevronDown,
+  ChevronUp,
+  Copy,
   ExternalLink,
   FileText,
   RotateCcw,
   Send,
   ShieldCheck,
   Sparkles,
+  Table2,
   X,
-  AlertTriangle,
-  Calendar,
 } from "lucide-react";
+
+const STORAGE_KEY = "riva_chat_v44";
 
 export type AssistantNotice = {
   id: string;
@@ -53,30 +60,58 @@ export type AssistantSource = {
   sourcePage: string;
 };
 
+export type AssistantProvenance = {
+  sourceId: string;
+  dataset: string;
+  title: string;
+  verificationStatus: string;
+  clauseRef?: string | undefined;
+  pageRef?: string | undefined;
+  pdfUrl?: string | undefined;
+  sourcePage?: string | undefined;
+  publicationDate?: string | undefined;
+  academicYear?: string | undefined;
+};
+
+export type AssistantConflict = {
+  kind: string;
+  description: string;
+  affectedSources: string[];
+  resolutionPolicy: string;
+};
+
 export type ChatMessage = {
   id: string;
   role: "user" | "assistant";
   text: string;
-  status?: string;
-  sourceLabel?: string;
-  sourceUrl?: string;
-  pdfUrl?: string;
-  source?: AssistantSource;
-  notices?: AssistantNotice[];
-  comparedDocs?: AssistantComparedDoc[];
-  alternatives?: Array<{
-    id: string;
-    title: string;
-    reg: string;
-    dept: string;
-    code: string;
-    type: string;
-    url: string;
-    note: string;
-  }> | undefined;
-  assumptions?: string[];
-  error?: boolean;
+  status?: string | undefined;
+  sourceLabel?: string | undefined;
+  sourceUrl?: string | undefined;
+  pdfUrl?: string | undefined;
+  source?: AssistantSource | undefined;
+  notices?: AssistantNotice[] | undefined;
+  comparedDocs?: AssistantComparedDoc[] | undefined;
+  alternatives?:
+    | Array<{
+        id: string;
+        title: string;
+        reg: string;
+        dept: string;
+        code: string;
+        type: string;
+        url: string;
+        note: string;
+      }>
+    | undefined;
+  assumptions?: string[] | undefined;
+  provenance?: AssistantProvenance[] | undefined;
+  conflicts?: AssistantConflict[] | undefined;
+  followUpSuggestions?: string[] | undefined;
+  error?: boolean | undefined;
 };
+
+type MessageBlock =
+  { kind: "text"; content: string } | { kind: "table"; headers: string[]; rows: string[][] };
 
 const QUICK_PROMPTS = [
   "R24 CS215 syllabus",
@@ -98,17 +133,37 @@ type Props = {
   inline?: boolean;
 };
 
-function renderMessageText(text: string) {
-  if (!text.includes("\n|")) return text;
+function safeHttpUrl(raw: string | undefined): string | null {
+  if (!raw) return null;
+  try {
+    const parsed = new URL(raw);
+    return parsed.protocol === "https:" || parsed.protocol === "http:" ? parsed.toString() : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Parses Markdown into atomic text paragraph blocks and intact table blocks.
+ * Never splits inside a table (`| ... |`) block so collapsing is always block-safe.
+ */
+function parseMessageBlocks(text: string): MessageBlock[] {
   const lines = text.split("\n");
-  const blocks: Array<{ kind: "text"; content: string } | { kind: "table"; headers: string[]; rows: string[][] }> = [];
+  const blocks: MessageBlock[] = [];
   let i = 0;
   let textBuf: string[] = [];
 
   const flushText = () => {
-    if (textBuf.length > 0) {
-      blocks.push({ kind: "text", content: textBuf.join("\n") });
-      textBuf = [];
+    const joined = textBuf.join("\n").trim();
+    textBuf = [];
+    if (!joined) return;
+    // Split multi-paragraph text blocks on blank lines for clean block-level collapsing
+    const paragraphs = joined.split(/\n{2,}/);
+    for (const p of paragraphs) {
+      const trimmed = p.trim();
+      if (trimmed) {
+        blocks.push({ kind: "text", content: trimmed });
+      }
     }
   };
 
@@ -122,7 +177,11 @@ function renderMessageText(text: string) {
     ) {
       flushText();
       const splitRow = (r: string) =>
-        r.trim().slice(1, -1).split("|").map((cell) => cell.trim());
+        r
+          .trim()
+          .slice(1, -1)
+          .split("|")
+          .map((cell) => cell.trim());
       const headers = splitRow(line);
       i += 2;
       const rows: string[][] = [];
@@ -139,19 +198,44 @@ function renderMessageText(text: string) {
     i++;
   }
   flushText();
+  return blocks;
+}
 
-  if (!blocks.some((b) => b.kind === "table")) return text;
+function tablesToCsv(blocks: MessageBlock[]): string {
+  const escapeCsv = (val: string) => {
+    if (/[",\n]/.test(val)) {
+      return `"${val.replace(/"/g, '""')}"`;
+    }
+    return val;
+  };
+  const tableBlocks = blocks.filter(
+    (b): b is Extract<MessageBlock, { kind: "table" }> => b.kind === "table",
+  );
+  return tableBlocks
+    .map((tbl) => {
+      const lines = [tbl.headers.map(escapeCsv).join(",")];
+      for (const row of tbl.rows) {
+        lines.push(row.map(escapeCsv).join(","));
+      }
+      return lines.join("\n");
+    })
+    .join("\n\n");
+}
+
+function renderBlocks(blocks: MessageBlock[]) {
   return blocks.map((b, bi) => {
     if (b.kind === "text") {
-      const trimmed = b.content.trim();
-      return trimmed.length > 0 ? (
-        <div key={`t-${bi}`} className={bi > 0 ? "mt-2.5 font-semibold text-[#0d2a5c]" : ""}>
-          {trimmed}
+      return (
+        <div key={`t-${bi}`} className={bi > 0 ? "mt-2.5" : ""}>
+          {b.content}
         </div>
-      ) : null;
+      );
     }
     return (
-      <div key={`tbl-${bi}`} className="my-1.5 max-w-full overflow-x-auto rounded-lg border border-slate-200 bg-white">
+      <div
+        key={`tbl-${bi}`}
+        className="my-2 max-w-full overflow-x-auto rounded-lg border border-slate-200 bg-white"
+      >
         <table className="w-full border-collapse text-left text-[11.5px] leading-snug">
           <thead>
             <tr className="bg-[#0d2a5c] text-white">
@@ -168,7 +252,13 @@ function renderMessageText(text: string) {
                 {row.map((cell, ci) => (
                   <td
                     key={ci}
-                    className={`border-t border-slate-100 px-2 py-1.5 align-top ${ci === 0 ? "whitespace-nowrap font-semibold text-[#0d2a5c]" : ci >= 2 ? "whitespace-nowrap" : ""}`}
+                    className={`border-t border-slate-100 px-2 py-1.5 align-top ${
+                      ci === 0
+                        ? "whitespace-nowrap font-semibold text-[#0d2a5c]"
+                        : ci >= 2
+                          ? "whitespace-nowrap"
+                          : ""
+                    }`}
                   >
                     {cell}
                   </td>
@@ -182,6 +272,70 @@ function renderMessageText(text: string) {
   });
 }
 
+function AssistantMessageBody({
+  text,
+  expanded,
+  onToggleExpand,
+}: {
+  text: string;
+  expanded: boolean;
+  onToggleExpand: () => void;
+}) {
+  const blocks = useMemo(() => parseMessageBlocks(text), [text]);
+  const isSemesterTwoTable =
+    text.includes("Theory Subjects") && text.includes("Laboratories") && blocks.length <= 8;
+  const isLong = !isSemesterTwoTable && (text.length > 850 || blocks.length > 4);
+
+  const { visibleBlocks, hiddenCount } = useMemo(() => {
+    if (!isLong || expanded || blocks.length <= 2) {
+      return { visibleBlocks: blocks, hiddenCount: 0 };
+    }
+    // Keep at least 2 complete atomic blocks (or up to 3 blocks within ~850 chars), never cutting inside a table
+    let charBudget = 0;
+    let keep = 0;
+    for (let idx = 0; idx < blocks.length; idx++) {
+      const blk = blocks[idx];
+      if (!blk) break;
+      const blkLen =
+        blk.kind === "text"
+          ? blk.content.length
+          : blk.headers.join(" ").length + blk.rows.reduce((s, r) => s + r.join(" ").length, 0);
+      if (keep >= 2 && (keep >= 3 || charBudget + blkLen > 850)) break;
+      charBudget += blkLen;
+      keep++;
+    }
+    const safeKeep = Math.min(blocks.length - 1, Math.max(1, keep));
+    return {
+      visibleBlocks: blocks.slice(0, safeKeep),
+      hiddenCount: blocks.length - safeKeep,
+    };
+  }, [blocks, isLong, expanded]);
+
+  return (
+    <div>
+      {renderBlocks(visibleBlocks)}
+      {isLong && (hiddenCount > 0 || expanded) && (
+        <button
+          type="button"
+          onClick={onToggleExpand}
+          className="mt-2 inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-bold text-[#0d2a5c] hover:bg-slate-50"
+        >
+          {expanded ? (
+            <>
+              <ChevronUp className="h-3.5 w-3.5" /> Show less
+            </>
+          ) : (
+            <>
+              <ChevronDown className="h-3.5 w-3.5" /> Expand full details ({hiddenCount} more{" "}
+              {hiddenCount === 1 ? "section" : "sections"})
+            </>
+          )}
+        </button>
+      )}
+    </div>
+  );
+}
+
 export function RivaAssistant({
   open,
   onOpenChange,
@@ -191,10 +345,58 @@ export function RivaAssistant({
   inline = false,
 }: Props) {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [contextEnvelope, setContextEnvelope] = useState<unknown>(null);
+  const [hydrated, setHydrated] = useState(false);
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
+  const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
+  const [copiedId, setCopiedId] = useState<string | null>(null);
   const bodyRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
+
+  // Hydrate conversation + contextEnvelope from sessionStorage on client mount
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    try {
+      const raw = window.sessionStorage.getItem(STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as {
+          messages?: ChatMessage[];
+          contextEnvelope?: unknown;
+        };
+        if (Array.isArray(parsed.messages)) {
+          setMessages(parsed.messages);
+        }
+        if (parsed.contextEnvelope !== undefined) {
+          setContextEnvelope(parsed.contextEnvelope);
+        }
+      }
+    } catch {
+      // Ignore corrupt sessionStorage
+    } finally {
+      setHydrated(true);
+    }
+  }, []);
+
+  // Persist messages + contextEnvelope to sessionStorage
+  useEffect(() => {
+    if (!hydrated || typeof window === "undefined") return;
+    try {
+      if (messages.length === 0 && contextEnvelope === null) {
+        window.sessionStorage.removeItem(STORAGE_KEY);
+      } else {
+        window.sessionStorage.setItem(
+          STORAGE_KEY,
+          JSON.stringify({
+            messages: messages.slice(-30),
+            contextEnvelope,
+          }),
+        );
+      }
+    } catch {
+      // Ignore quota / privacy mode errors
+    }
+  }, [messages, contextEnvelope, hydrated]);
 
   useEffect(() => {
     if (bodyRef.current) {
@@ -219,6 +421,39 @@ export function RivaAssistant({
     return () => window.removeEventListener("keydown", onKey);
   }, [open, inline, onOpenChange]);
 
+  function handleNewConversation() {
+    setMessages([]);
+    setContextEnvelope(null);
+    setExpandedIds({});
+    setCopiedId(null);
+    if (typeof window !== "undefined") {
+      try {
+        window.sessionStorage.removeItem(STORAGE_KEY);
+      } catch {
+        // Ignore
+      }
+    }
+    fetch("/api/public/ask", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ question: "reset conversation", reset: true, history: [] }),
+    }).catch(() => {});
+  }
+
+  async function copyToClipboard(key: string, payload: string) {
+    if (typeof navigator === "undefined" || !navigator.clipboard) return;
+    try {
+      await navigator.clipboard.writeText(payload);
+      setCopiedId(key);
+      setTimeout(() => {
+        setCopiedId((cur) => (cur === key ? null : cur));
+      }, 1800);
+    } catch {
+      // Ignore clipboard permission failure
+    }
+  }
+
   async function sendQuestion(raw: string) {
     const q = raw.trim();
     if (!q || busy) return;
@@ -236,11 +471,19 @@ export function RivaAssistant({
     setMessages((prev) => [...prev, userMsg]);
 
     try {
+      const payloadBody: Record<string, unknown> = {
+        question: q,
+        history: nextHistory,
+      };
+      if (contextEnvelope !== null && contextEnvelope !== undefined) {
+        payloadBody["contextEnvelope"] = contextEnvelope;
+      }
+
       const res = await fetch("/api/public/ask", {
         method: "POST",
         credentials: "same-origin",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ question: q, history: nextHistory }),
+        body: JSON.stringify(payloadBody),
       });
       const data = (await res.json().catch(() => null)) as Record<string, unknown> | null;
       if (!res.ok || !data) {
@@ -256,6 +499,9 @@ export function RivaAssistant({
           },
         ]);
       } else {
+        if (data["contextEnvelope"] !== undefined) {
+          setContextEnvelope(data["contextEnvelope"]);
+        }
         const botMsg: ChatMessage = {
           id: `a-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
           role: "assistant",
@@ -278,6 +524,19 @@ export function RivaAssistant({
             : {}),
           ...(Array.isArray(data["assumptions"])
             ? { assumptions: data["assumptions"] as string[] }
+            : {}),
+          ...(Array.isArray(data["provenance"])
+            ? { provenance: data["provenance"] as AssistantProvenance[] }
+            : {}),
+          ...(Array.isArray(data["conflicts"])
+            ? { conflicts: data["conflicts"] as AssistantConflict[] }
+            : {}),
+          ...(Array.isArray(data["followUpSuggestions"])
+            ? {
+                followUpSuggestions: (data["followUpSuggestions"] as unknown[]).filter(
+                  (s): s is string => typeof s === "string" && s.trim().length > 0,
+                ),
+              }
             : {}),
         };
         setMessages((prev) => [...prev, botMsg]);
@@ -329,14 +588,15 @@ export function RivaAssistant({
             <span className="h-2 w-2 rounded-full bg-emerald-400 ring-2 ring-emerald-400/30" />
             Online
           </span>
-          {messages.length > 0 && (
+          {(messages.length > 0 || contextEnvelope !== null) && (
             <button
               type="button"
-              onClick={() => setMessages([])}
-              title="Reset conversation"
-              className="rounded-md p-1.5 text-white/85 transition hover:bg-white/15 hover:text-white"
+              onClick={handleNewConversation}
+              title="New conversation"
+              className="inline-flex items-center gap-1 rounded-md bg-white/10 px-2 py-1 text-[11px] font-bold text-white transition hover:bg-white/20"
             >
-              <RotateCcw className="h-4 w-4" />
+              <RotateCcw className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">New</span>
             </button>
           )}
           {!inline && (
@@ -369,8 +629,8 @@ export function RivaAssistant({
                   <strong className="text-[#0d2a5c]">
                     Regulation + Subject Code + Document Type
                   </strong>
-                  . I will ask to clarify rather than substitute R24 for R20, CS215 for CS216,
-                  or Theory for Lab.
+                  . I will ask to clarify rather than substitute R24 for R20, CS215 for CS216, or
+                  Theory for Lab.
                 </p>
               </div>
             </div>
@@ -396,180 +656,319 @@ export function RivaAssistant({
         )}
 
         <div className="mt-2 flex flex-col gap-3">
-          {messages.map((m) => (
-            <div
-              key={m.id}
-              className={`flex flex-col ${m.role === "user" ? "items-end" : "items-start"}`}
-            >
+          {messages.map((m, msgIdx) => {
+            const isLastMessage = msgIdx === messages.length - 1;
+            const parsedBlocks = m.role === "assistant" ? parseMessageBlocks(m.text) : [];
+            const hasTable = parsedBlocks.some((b) => b.kind === "table");
+
+            return (
               <div
-                className={`min-w-0 max-w-[92%] whitespace-pre-wrap break-words [overflow-wrap:anywhere] rounded-2xl px-3.5 py-2.5 text-[13px] leading-relaxed ${
-                  m.role === "user"
-                    ? "rounded-br-sm bg-[#0d2a5c] text-white"
-                    : m.error
-                      ? "rounded-bl-sm border border-red-200 bg-red-50 text-red-900"
-                      : m.status === "clarification_needed"
-                        ? "rounded-bl-sm border border-amber-200 bg-amber-50 text-slate-900"
-                        : "rounded-bl-sm bg-slate-100 text-slate-900"
-                }`}
+                key={m.id}
+                className={`flex flex-col ${m.role === "user" ? "items-end" : "items-start"}`}
               >
-                {m.status === "clarification_needed" && (
-                  <div className="mb-1 flex items-center gap-1 text-[11px] font-bold text-amber-800">
-                    <AlertTriangle className="h-3.5 w-3.5" />
-                    Clarification needed (strict academic retrieval)
-                  </div>
-                )}
-                {m.role === "assistant" ? renderMessageText(m.text) : m.text}
+                <div
+                  className={`min-w-0 max-w-[92%] whitespace-pre-wrap break-words [overflow-wrap:anywhere] rounded-2xl px-3.5 py-2.5 text-[13px] leading-relaxed ${
+                    m.role === "user"
+                      ? "rounded-br-sm bg-[#0d2a5c] text-white"
+                      : m.error
+                        ? "rounded-bl-sm border border-red-200 bg-red-50 text-red-900"
+                        : m.status === "clarification_needed"
+                          ? "rounded-bl-sm border border-amber-200 bg-amber-50 text-slate-900"
+                          : "rounded-bl-sm bg-slate-100 text-slate-900"
+                  }`}
+                >
+                  {m.status === "clarification_needed" && (
+                    <div className="mb-1 flex items-center gap-1 text-[11px] font-bold text-amber-800">
+                      <AlertTriangle className="h-3.5 w-3.5" />
+                      Clarification needed (strict academic retrieval)
+                    </div>
+                  )}
 
-                {/* Source Metadata Badge */}
-                {m.source && (
-                  <div className="mt-2.5 flex flex-wrap gap-1.5 text-[10.5px] font-bold">
-                    {m.source.regulation && (
-                      <span className="rounded-md bg-[#0d2a5c]/10 px-1.5 py-0.5 text-[#0d2a5c]">
-                        {m.source.regulation}
-                      </span>
-                    )}
-                    {m.source.department && (
-                      <span className="rounded-md bg-slate-200 px-1.5 py-0.5 text-slate-800">
-                        {m.source.department}
-                      </span>
-                    )}
-                    {m.source.subjectCode && (
-                      <span className="rounded-md bg-orange-100 px-1.5 py-0.5 text-orange-900">
-                        {m.source.subjectCode}
-                      </span>
-                    )}
-                    <span className="rounded-md bg-white px-1.5 py-0.5 text-slate-700 ring-1 ring-slate-200">
-                      {m.source.documentType}
-                    </span>
-                    <span
-                      className={`rounded-md px-1.5 py-0.5 ${
-                        m.source.verificationStatus === "verified_official"
-                          ? "bg-emerald-100 text-emerald-800"
-                          : "bg-amber-100 text-amber-800"
-                      }`}
-                    >
-                      {m.source.verificationStatus === "verified_official"
-                        ? "Verified Official"
-                        : "Unverified"}
-                    </span>
-                  </div>
-                )}
+                  {m.role === "assistant" ? (
+                    <AssistantMessageBody
+                      text={m.text}
+                      expanded={Boolean(expandedIds[m.id])}
+                      onToggleExpand={() =>
+                        setExpandedIds((prev) => ({ ...prev, [m.id]: !prev[m.id] }))
+                      }
+                    />
+                  ) : (
+                    m.text
+                  )}
 
-                {/* Inline Comparison Cards */}
-                {m.comparedDocs && m.comparedDocs.length > 0 && (
-                  <div className="mt-2.5 grid grid-cols-1 gap-2 sm:grid-cols-2">
-                    {m.comparedDocs.map((cd) => (
-                      <div
-                        key={cd.id}
-                        className="rounded-lg border border-slate-200 bg-white p-2.5 text-xs"
-                      >
-                        <div className="font-bold text-[#0d2a5c]">
-                          {cd.reg} · {cd.code}
-                        </div>
-                        <div className="mt-0.5 font-medium text-slate-700">{cd.title}</div>
-                        {(cd.ltpc || cd.credits) && (
-                          <div className="mt-1 text-[11px] text-slate-500">
-                            {cd.ltpc ? `L-T-P-C: ${cd.ltpc}` : ""}{" "}
-                            {cd.credits ? `· Credits: ${cd.credits}` : ""}
+                  {/* Source Conflict Banner */}
+                  {m.conflicts && m.conflicts.length > 0 && (
+                    <div className="mt-2.5 space-y-1 rounded-lg border border-amber-200 bg-amber-50 p-2 text-[11px] text-amber-950">
+                      {m.conflicts.map((cf, ci) => (
+                        <div key={`${cf.kind}-${ci}`} className="flex items-start gap-1.5">
+                          <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-700" />
+                          <div>
+                            <span className="font-bold">Source Note:</span> {cf.description}
                           </div>
-                        )}
-                        {cd.url && (
-                          <a
-                            href={cd.url}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="mt-1.5 inline-flex items-center gap-1 font-bold text-[#0d2a5c] hover:underline"
-                          >
-                            Open Official <ExternalLink className="h-3 w-3" />
-                          </a>
-                        )}
-                      </div>
-                    ))}
-                  </div>
-                )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
 
-                {/* Inline Notice Cards */}
-                {m.notices && m.notices.length > 0 && (
-                  <div className="mt-2.5 space-y-1.5">
-                    {m.notices.slice(0, 6).map((n) => (
-                      <a
-                        key={n.id}
-                        href={n.url}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="block rounded-lg border border-slate-200 bg-white p-2 text-xs transition hover:border-[#0d2a5c]"
+                  {/* Provenance Pills (clause / page / verified source) */}
+                  {m.provenance && m.provenance.length > 0 && (
+                    <div className="mt-2.5 flex flex-wrap gap-1.5 text-[10.5px]">
+                      {m.provenance.slice(0, 6).map((prov, pi) => {
+                        const targetUrl = safeHttpUrl(prov.pdfUrl) || safeHttpUrl(prov.sourcePage);
+                        const labelParts = [prov.title.slice(0, 38)];
+                        if (prov.clauseRef) labelParts.push(`Cl. ${prov.clauseRef}`);
+                        if (prov.pageRef) labelParts.push(prov.pageRef);
+                        const label = labelParts.join(" · ");
+
+                        if (prov.pdfUrl && onPreviewUrl && safeHttpUrl(prov.pdfUrl)) {
+                          return (
+                            <button
+                              key={`${prov.sourceId}-${pi}`}
+                              type="button"
+                              onClick={() => onPreviewUrl(prov.title, prov.pdfUrl!)}
+                              className="inline-flex items-center gap-1 rounded-full border border-[#c9d6ea] bg-white px-2 py-0.5 font-semibold text-[#0d2a5c] hover:bg-[#e8f0fb]"
+                            >
+                              <FileText className="h-3 w-3 shrink-0" />
+                              <span className="truncate max-w-[210px]">{label}</span>
+                            </button>
+                          );
+                        }
+                        if (targetUrl) {
+                          return (
+                            <a
+                              key={`${prov.sourceId}-${pi}`}
+                              href={targetUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 rounded-full border border-[#c9d6ea] bg-white px-2 py-0.5 font-semibold text-[#0d2a5c] hover:bg-[#e8f0fb]"
+                            >
+                              <span className="truncate max-w-[210px]">{label}</span>
+                              <ExternalLink className="h-2.5 w-2.5 shrink-0" />
+                            </a>
+                          );
+                        }
+                        return (
+                          <span
+                            key={`${prov.sourceId}-${pi}`}
+                            className="inline-flex items-center rounded-full border border-slate-200 bg-white px-2 py-0.5 font-semibold text-slate-700"
+                          >
+                            {label}
+                          </span>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {/* Source Metadata Badge */}
+                  {m.source && (
+                    <div className="mt-2.5 flex flex-wrap gap-1.5 text-[10.5px] font-bold">
+                      {m.source.regulation && (
+                        <span className="rounded-md bg-[#0d2a5c]/10 px-1.5 py-0.5 text-[#0d2a5c]">
+                          {m.source.regulation}
+                        </span>
+                      )}
+                      {m.source.department && (
+                        <span className="rounded-md bg-slate-200 px-1.5 py-0.5 text-slate-800">
+                          {m.source.department}
+                        </span>
+                      )}
+                      {m.source.subjectCode && (
+                        <span className="rounded-md bg-orange-100 px-1.5 py-0.5 text-orange-900">
+                          {m.source.subjectCode}
+                        </span>
+                      )}
+                      <span className="rounded-md bg-white px-1.5 py-0.5 text-slate-700 ring-1 ring-slate-200">
+                        {m.source.documentType}
+                      </span>
+                      <span
+                        className={`rounded-md px-1.5 py-0.5 ${
+                          m.source.verificationStatus === "verified_official"
+                            ? "bg-emerald-100 text-emerald-800"
+                            : "bg-amber-100 text-amber-800"
+                        }`}
                       >
-                        <div className="font-semibold text-slate-900">{n.title.slice(0, 120)}</div>
-                        <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[10.5px] text-slate-500">
-                          <span>{n.department}</span>
-                          {n.regulation && <span>· {n.regulation}</span>}
-                          <span className="inline-flex items-center gap-0.5">
-                            <Calendar className="h-3 w-3" />
-                            {n.publication_date
-                              ? `Published: ${n.publication_date}`
-                              : `Collected: ${n.collection_date}`}
+                        {m.source.verificationStatus === "verified_official"
+                          ? "Verified Official"
+                          : "Unverified"}
+                      </span>
+                    </div>
+                  )}
+
+                  {/* Inline Comparison Cards */}
+                  {m.comparedDocs && m.comparedDocs.length > 0 && (
+                    <div className="mt-2.5 grid grid-cols-1 gap-2 sm:grid-cols-2">
+                      {m.comparedDocs.map((cd) => (
+                        <div
+                          key={cd.id}
+                          className="rounded-lg border border-slate-200 bg-white p-2.5 text-xs"
+                        >
+                          <div className="font-bold text-[#0d2a5c]">
+                            {cd.reg} · {cd.code}
+                          </div>
+                          <div className="mt-0.5 font-medium text-slate-700">{cd.title}</div>
+                          {(cd.ltpc || cd.credits) && (
+                            <div className="mt-1 text-[11px] text-slate-500">
+                              {cd.ltpc ? `L-T-P-C: ${cd.ltpc}` : ""}{" "}
+                              {cd.credits ? `· Credits: ${cd.credits}` : ""}
+                            </div>
+                          )}
+                          {cd.url && (
+                            <a
+                              href={cd.url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="mt-1.5 inline-flex items-center gap-1 font-bold text-[#0d2a5c] hover:underline"
+                            >
+                              Open Official <ExternalLink className="h-3 w-3" />
+                            </a>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {/* Inline Notice Cards */}
+                  {m.notices && m.notices.length > 0 && (
+                    <div className="mt-2.5 space-y-1.5">
+                      {m.notices.slice(0, 6).map((n) => (
+                        <a
+                          key={n.id}
+                          href={n.url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="block rounded-lg border border-slate-200 bg-white p-2 text-xs transition hover:border-[#0d2a5c]"
+                        >
+                          <div className="font-semibold text-slate-900">
+                            {n.title.slice(0, 120)}
+                          </div>
+                          <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[10.5px] text-slate-500">
+                            <span>{n.department}</span>
+                            {n.regulation && <span>· {n.regulation}</span>}
+                            <span className="inline-flex items-center gap-0.5">
+                              <Calendar className="h-3 w-3" />
+                              {n.publication_date
+                                ? `Published: ${n.publication_date}`
+                                : `Collected: ${n.collection_date}`}
+                            </span>
+                          </div>
+                        </a>
+                      ))}
+                    </div>
+                  )}
+
+                  {/* Labelled Non-Substitute Alternatives */}
+                  {m.alternatives && m.alternatives.length > 0 && (
+                    <div className="mt-2.5 rounded-lg border border-slate-200 bg-white/80 p-2 text-[11px] text-slate-600">
+                      <div className="font-bold text-slate-700">
+                        Related entries (NOT substituted as answer):
+                      </div>
+                      {m.alternatives.map((alt) => (
+                        <div key={alt.id} className="mt-1 flex items-center justify-between gap-2">
+                          <span className="truncate">
+                            {alt.reg} {alt.code} — {alt.type} ({alt.title.slice(0, 48)})
                           </span>
                         </div>
-                      </a>
-                    ))}
-                  </div>
-                )}
-
-                {/* Labelled Non-Substitute Alternatives */}
-                {m.alternatives && m.alternatives.length > 0 && (
-                  <div className="mt-2.5 rounded-lg border border-slate-200 bg-white/80 p-2 text-[11px] text-slate-600">
-                    <div className="font-bold text-slate-700">
-                      Related entries (NOT substituted as answer):
+                      ))}
                     </div>
-                    {m.alternatives.map((alt) => (
-                      <div key={alt.id} className="mt-1 flex items-center justify-between gap-2">
-                        <span className="truncate">
-                          {alt.reg} {alt.code} — {alt.type} ({alt.title.slice(0, 48)})
-                        </span>
-                      </div>
-                    ))}
-                  </div>
-                )}
+                  )}
 
-                {/* Action links */}
-                {(m.pdfUrl || m.sourceUrl) && m.role === "assistant" && (
-                  <div className="mt-2.5 flex flex-wrap gap-2">
-                    {m.pdfUrl && onPreviewUrl && (
+                  {/* Action Links + Copy Controls */}
+                  {m.role === "assistant" && !m.error && (
+                    <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                      {m.pdfUrl && onPreviewUrl && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onPreviewUrl(m.source?.title ?? "Official RVRJC Document", m.pdfUrl!)
+                          }
+                          className="inline-flex items-center gap-1 rounded-lg bg-[#0d2a5c] px-2.5 py-1.5 text-[11.5px] font-bold text-white transition hover:bg-[#091f45]"
+                        >
+                          <FileText className="h-3.5 w-3.5" />
+                          Preview
+                        </button>
+                      )}
+                      {(m.pdfUrl || m.sourceUrl) && (
+                        <a
+                          href={m.pdfUrl || m.sourceUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 rounded-lg border border-[#c9d6ea] bg-white px-2.5 py-1.5 text-[11.5px] font-bold text-[#0d2a5c] transition hover:bg-[#e8f0fb]"
+                        >
+                          {m.sourceLabel || "Open Official Source"}
+                          <ExternalLink className="h-3 w-3" />
+                        </a>
+                      )}
+                      {m.source?.sourcePage &&
+                        m.source.sourcePage !== (m.pdfUrl || m.sourceUrl) && (
+                          <a
+                            href={m.source.sourcePage}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11.5px] font-semibold text-slate-600 hover:text-[#0d2a5c]"
+                          >
+                            Source Page
+                          </a>
+                        )}
                       <button
                         type="button"
-                        onClick={() =>
-                          onPreviewUrl(m.source?.title ?? "Official RVRJC Document", m.pdfUrl!)
-                        }
-                        className="inline-flex items-center gap-1 rounded-lg bg-[#0d2a5c] px-2.5 py-1.5 text-[11.5px] font-bold text-white transition hover:bg-[#091f45]"
+                        onClick={() => void copyToClipboard(`ans-${m.id}`, m.text)}
+                        className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-600 transition hover:border-[#0d2a5c] hover:text-[#0d2a5c]"
                       >
-                        <FileText className="h-3.5 w-3.5" />
-                        Preview
+                        {copiedId === `ans-${m.id}` ? (
+                          <>
+                            <Check className="h-3 w-3 text-emerald-600" /> Copied
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="h-3 w-3" /> Copy Answer
+                          </>
+                        )}
                       </button>
+                      {hasTable && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void copyToClipboard(`tbl-${m.id}`, tablesToCsv(parsedBlocks))
+                          }
+                          className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-600 transition hover:border-[#0d2a5c] hover:text-[#0d2a5c]"
+                        >
+                          {copiedId === `tbl-${m.id}` ? (
+                            <>
+                              <Check className="h-3 w-3 text-emerald-600" /> Copied CSV
+                            </>
+                          ) : (
+                            <>
+                              <Table2 className="h-3 w-3" /> Copy Table
+                            </>
+                          )}
+                        </button>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Context-Aware Follow-Up Chips (shown on latest assistant reply) */}
+                  {m.role === "assistant" &&
+                    isLastMessage &&
+                    !busy &&
+                    m.followUpSuggestions &&
+                    m.followUpSuggestions.length > 0 && (
+                      <div className="mt-2.5 flex flex-wrap gap-1.5 border-t border-slate-200/80 pt-2">
+                        {m.followUpSuggestions.slice(0, 4).map((s) => (
+                          <button
+                            key={s}
+                            type="button"
+                            onClick={() => void sendQuestion(s)}
+                            className="rounded-full border border-[#c9d6ea] bg-white px-2.5 py-1 text-[11px] font-bold text-[#0d2a5c] transition hover:bg-[#e8f0fb]"
+                          >
+                            {s}
+                          </button>
+                        ))}
+                      </div>
                     )}
-                    <a
-                      href={m.pdfUrl || m.sourceUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1 rounded-lg border border-[#c9d6ea] bg-white px-2.5 py-1.5 text-[11.5px] font-bold text-[#0d2a5c] transition hover:bg-[#e8f0fb]"
-                    >
-                      {m.sourceLabel || "Open Official Source"}
-                      <ExternalLink className="h-3 w-3" />
-                    </a>
-                    {m.source?.sourcePage && m.source.sourcePage !== (m.pdfUrl || m.sourceUrl) && (
-                      <a
-                        href={m.source.sourcePage}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11.5px] font-semibold text-slate-600 hover:text-[#0d2a5c]"
-                      >
-                        Source Page
-                      </a>
-                    )}
-                  </div>
-                )}
+                </div>
               </div>
-            </div>
-          ))}
+            );
+          })}
 
           {busy && (
             <div className="flex items-center gap-1.5 self-start rounded-2xl bg-slate-100 px-4 py-3">
