@@ -94,6 +94,37 @@ export type AcademicCalendarRow = {
   source_page: string;
 };
 
+export type SemesterCourseType =
+  | "theory"
+  | "lab"
+  | "integrated"
+  | "sec"
+  | "project"
+  | "mandatory"
+  | "moocs"
+  | "activity";
+
+export type SemesterCourseEntry = {
+  reg: string;
+  prog: string;
+  dept: string;
+  sem: number;
+  code: string;
+  title: string;
+  l: number;
+  t: number;
+  p: number;
+  ltp: string;
+  credits: string;
+  category: string;
+  courseType: SemesterCourseType;
+  section: "theory" | "lab";
+  isTrailing: boolean;
+  hasPdf: boolean;
+  pdfUrl: string;
+  sourcePage: string;
+};
+
 let cachedCatalogue: CatalogueItem[] | null = null;
 let cachedCataloguePromise: Promise<CatalogueItem[]> | null = null;
 let cachedRetrieval: RetrievalDoc[] | null = null;
@@ -112,6 +143,9 @@ let cachedCombinedPromise: Promise<CombinedSubjectEntry[]> | null = null;
 let cachedCombinedByRC: Map<string, CombinedSubjectEntry[]> | null = null;
 let cachedCalendars: AcademicCalendarRow[] | null = null;
 let cachedCalendarsPromise: Promise<AcademicCalendarRow[]> | null = null;
+let cachedSemCat: SemesterCourseEntry[] | null = null;
+let cachedSemCatPromise: Promise<SemesterCourseEntry[]> | null = null;
+let cachedSemCatByKey: Map<string, SemesterCourseEntry[]> | null = null;
 
 async function loadPublicJson<T>(request: Request, path: string): Promise<T | null> {
   try {
@@ -308,4 +342,40 @@ export function getAcademicCalendars(request: Request): Promise<AcademicCalendar
       if (!cachedCalendars) cachedCalendarsPromise = null;
     });
   return cachedCalendarsPromise;
+}
+
+export function getSemesterCatalogue(request: Request): Promise<SemesterCourseEntry[]> {
+  if (cachedSemCat) return Promise.resolve(cachedSemCat);
+  if (cachedSemCatPromise) return cachedSemCatPromise;
+  cachedSemCatPromise = loadPublicJson<SemesterCourseEntry[]>(request, "/data/semester_catalogue.json")
+    .then((data) => {
+      if (Array.isArray(data) && data.length > 0) {
+        cachedSemCat = data;
+        const idx = new Map<string, SemesterCourseEntry[]>();
+        for (const e of data) {
+          const k = `${e.reg.toUpperCase()}:${e.prog.toUpperCase()}:${e.dept.toUpperCase()}:${e.sem}`;
+          const arr = idx.get(k);
+          if (arr) arr.push(e);
+          else idx.set(k, [e]);
+        }
+        cachedSemCatByKey = idx;
+        return data;
+      }
+      return [];
+    })
+    .finally(() => {
+      if (!cachedSemCat) cachedSemCatPromise = null;
+    });
+  return cachedSemCatPromise;
+}
+
+export async function getSemesterCoursesByKey(
+  request: Request,
+  reg: string,
+  prog: string,
+  dept: string,
+  sem: number,
+): Promise<SemesterCourseEntry[]> {
+  await getSemesterCatalogue(request);
+  return cachedSemCatByKey?.get(`${reg.toUpperCase()}:${prog.toUpperCase()}:${dept.toUpperCase()}:${sem}`) ?? [];
 }

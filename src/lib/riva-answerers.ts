@@ -7,6 +7,7 @@ import type {
   CombinedSubjectEntry,
   RegulationBooklet,
   RivaStats,
+  SemesterCourseEntry,
   StructuredSyllabus,
 } from "./riva-data";
 import { normalizeTypos, type ParsedIntent } from "./riva-intent-v4";
@@ -976,4 +977,417 @@ export function tryAnswerSpecificFee(query: string): string | null {
     `• Category-A (Convener Quota): Rs. 1,05,000 (fixed by Govt. of A.P. for 2026-27)\n` +
     `• Category-B (Management Quota, proposed): ${hit.catB}`
   );
+}
+
+function formatSemCourseBullet(c: SemesterCourseEntry): string {
+  const codeLabel = c.code ? c.code : "Uncoded";
+  return `- ${codeLabel} — ${c.title}`;
+}
+
+function formatSemCourseTable(courses: SemesterCourseEntry[]): string[] {
+  const rows = [
+    "| Code | Subject Title | Periods/Week (L/T/P) | Credits |",
+    "|---|---|---|---|",
+  ];
+  for (const c of courses) {
+    const codeLabel = c.code ? c.code : "—";
+    const ltpLabel = c.ltp ? c.ltp : "—";
+    const credLabel = c.credits ? c.credits : "—";
+    const safeTitle = c.title.replace(/\|/g, "/");
+    rows.push(`| ${codeLabel} | ${safeTitle} | ${ltpLabel} | ${credLabel} |`);
+  }
+  return rows;
+}
+
+function sortSectionCourses(list: SemesterCourseEntry[]): SemesterCourseEntry[] {
+  // Preserve official scheme sequence while placing mandatory (MC/MNC) & uncoded courses at the END!
+  return list.slice().sort((a, b) => Number(a.isTrailing) - Number(b.isTrailing));
+}
+
+export function answerMiniAcademicQuestion(rawQuery: string) {
+  const q = rawQuery.toLowerCase().replace(/\s+/g, " ").trim();
+
+  // 1) Dynamic L/T/P tuple parser: e.g. "What does 3/0/2 mean?", "3-1-0", "0/0/4"
+  const tupM = q.match(/\b(\d{1,2})\s*[/\-]\s*(\d{1,2})\s*[/\-]\s*(\d{1,2})\b/);
+  if (tupM?.[1] && tupM[2] && tupM[3]) {
+    const l = Number(tupM[1]);
+    const t = Number(tupM[2]);
+    const p = Number(tupM[3]);
+    if (l <= 30 && t <= 30 && p <= 30) {
+      return {
+        status: "ready" as const,
+        answer: `${l}/${t}/${p} means ${l} lecture, ${t} tutorial, and ${p} practical period${p === 1 ? "" : "s"} per week.`,
+        answerFound: true,
+        documentMatched: false,
+        reason: "mini_academic_ltp_tuple",
+        confidence: 0.99,
+      };
+    }
+  }
+
+  // 2) L/T/P definition
+  if (/\bl\s*[/\-]\s*t\s*[/\-]\s*p\b|\bltp\b|\bl\s+t\s+p\b/.test(q)) {
+    return {
+      status: "ready" as const,
+      answer:
+        "- L — Lecture periods per week.\n" +
+        "- T — Tutorial periods per week.\n" +
+        "- P — Practical periods per week.\n\n" +
+        "Example: 3/0/2 means 3 lecture, 0 tutorial, and 2 practical periods per week.",
+      answerFound: true,
+      documentMatched: false,
+      reason: "mini_academic_ltp",
+      confidence: 0.99,
+    };
+  }
+
+  // 3) Difference between lecture, tutorial, and practical periods
+  if (/\b(lecture|tutorial|practical)\b/.test(q) && /\b(difference|vs\.?|versus|compare|between|period|periods|hour|hours)\b/.test(q)) {
+    if (/\blecture\b/.test(q) && /\btutorial\b/.test(q) && !/\bpractical\b/.test(q)) {
+      return {
+        status: "ready" as const,
+        answer:
+          "- Lecture (L): Regular classroom teaching of theory concepts.\n" +
+          "- Tutorial (T): Guided problem-solving, exercises, and doubt-clearing sessions reinforcing lecture topics.",
+        answerFound: true,
+        documentMatched: false,
+        reason: "mini_academic_lecture_vs_tutorial",
+        confidence: 0.98,
+      };
+    }
+    return {
+      status: "ready" as const,
+      answer:
+        "- Lecture (L): Classroom teaching of theory concepts.\n" +
+        "- Tutorial (T): Guided problem-solving and doubt-clearing sessions.\n" +
+        "- Practical (P): Hands-on laboratory, coding, workshop, or drawing sessions.",
+      answerFound: true,
+      documentMatched: false,
+      reason: "mini_academic_period_types",
+      confidence: 0.98,
+    };
+  }
+
+  // 4) SEC
+  if (/\b(sec|skill\s+enhancement\s+course)\b/.test(q)) {
+    return {
+      status: "ready" as const,
+      answer:
+        "SEC — Skill Enhancement Course.\n" +
+        "An official practical/application-oriented course focused on hands-on technical skills, tools, and industry readiness.",
+      answerFound: true,
+      documentMatched: false,
+      reason: "mini_academic_sec",
+      confidence: 0.98,
+    };
+  }
+
+  // 5) MC / MNC
+  if (/\b(mc|mnc|mandatory\s+course)\b/.test(q)) {
+    return {
+      status: "ready" as const,
+      answer:
+        "MC — Mandatory Course (MNC = Mandatory Non-Credit Course).\n" +
+        "A required 0-credit course (for example, Constitution of India or Environmental Science) that students must complete alongside regular subjects.",
+      answerFound: true,
+      documentMatched: false,
+      reason: "mini_academic_mc",
+      confidence: 0.98,
+    };
+  }
+
+  // 6) Credits
+  if (/\bcredits?\b/.test(q)) {
+    return {
+      status: "ready" as const,
+      answer:
+        "Credits measure the academic weight of a course based on its weekly teaching/practical hours.\n" +
+        "They are used to compute SGPA and CGPA; mandatory courses (MC) carry 0 credits.",
+      answerFound: true,
+      documentMatched: false,
+      reason: "mini_academic_credits",
+      confidence: 0.98,
+    };
+  }
+
+  // 7) Theory subject vs Practical / Lab subject
+  if (/\btheory\s+(?:subject|course)\b/.test(q)) {
+    return {
+      status: "ready" as const,
+      answer:
+        "A theory subject is a lecture-based classroom course focused on concepts, derivations, and written examinations (typically P = 0 in L/T/P, e.g., 3/0/0).",
+      answerFound: true,
+      documentMatched: false,
+      reason: "mini_academic_theory",
+      confidence: 0.98,
+    };
+  }
+  if (/\b(practical|lab|laboratory)\s+(?:subject|course)\b/.test(q)) {
+    return {
+      status: "ready" as const,
+      answer:
+        "A practical (laboratory) subject is a hands-on course involving experiments, coding, design, or workshop sessions (with P > 0 in L/T/P, e.g., 0/0/3 or 1/0/2).",
+      answerFound: true,
+      documentMatched: false,
+      reason: "mini_academic_practical",
+      confidence: 0.98,
+    };
+  }
+
+  // 8) RVRJC Scheme category abbreviations
+  const catDefs: Array<[RegExp, string]> = [
+    [/\bbsc?\b/, "BS / BSC — Basic Sciences (Mathematics, Physics, Chemistry, Statistics)."],
+    [/\besc?\b/, "ES / ESC — Engineering Sciences (foundational engineering & programming courses)."],
+    [/\bhsc?\b/, "HS / HSC — Humanities and Social Sciences (English, UHV, Design Thinking, Management)."],
+    [/\bpc\b/, "PC — Professional Core (compulsory branch-specific subjects and core labs)."],
+    [/\bpe\b/, "PE — Professional Elective (branch-specific elective subjects chosen from a pool)."],
+    [/\boe\b/, "OE — Open Elective (interdisciplinary electives offered by other departments)."],
+    [/\b(pr|pj)\b/, "PR / PJ — Project / Internship / Term Paper / Dissertation."],
+    [/\bsc\b/, "SC — Skill Oriented Course (R20 practical skill course)."],
+    [/\bmoocs?\b/, "MOOCs — Massive Open Online Courses (approved self-study online electives such as SWAYAM/NPTEL)."],
+  ];
+  for (const [rx, def] of catDefs) {
+    if (rx.test(q)) {
+      return {
+        status: "ready" as const,
+        answer: def,
+        answerFound: true,
+        documentMatched: false,
+        reason: "mini_academic_category",
+        confidence: 0.96,
+      };
+    }
+  }
+
+  return {
+    status: "ready" as const,
+    answer:
+      "- L — Lecture periods per week.\n" +
+      "- T — Tutorial periods per week.\n" +
+      "- P — Practical periods per week.",
+    answerFound: true,
+    documentMatched: false,
+    reason: "mini_academic_ltp",
+    confidence: 0.85,
+  };
+}
+
+export function detectSemesterBranch(query: string): { branch: string; multiple: string[] } {
+  // Mask common English pronouns ("give me", "show me", "tell me", "get me", "find me") before branch matching!
+  let masked = query.replace(/\b(give|show|tell|get|find|send|fetch|list|bring)\s+me\b/gi, "$1 __");
+  const matched: string[] = [];
+  const checks: Array<[string, RegExp]> = [
+    ["CSBS", /\bcsbs\b|computer science (?:and|&) business(?: systems)?/i],
+    ["CSD", /\bcsd\b|cse\s*\(\s*data science\s*\)/i],
+    ["CSM", /\bcsm\b|\baiml\b|ai\s*(?:and|&)\s*ml\b|artificial intelligence (?:and|&) machine learning/i],
+    ["CSO", /\bcso\b|cse\s*\(\s*iot\s*\)|internet of things/i],
+    ["AIDS", /\baids\b|\bai\s*(?:and|&)\s*ds\b|artificial intelligence (?:and|&) data science/i],
+    ["QTC", /\bqtc\b|quantum computing/i],
+    ["CSE", /\bcse\b|computer science(?: (?:and|&) engineering)?/i],
+    ["CHEMICAL", /\bchemical\b|\bchem\b|\bche\b/i],
+    ["ECE", /\bece\b|electronics (?:and|&) communication/i],
+    ["EEE", /\beee\b|electrical (?:and|&) electronics/i],
+    ["MCA", /\bmca\b|computer applications/i],
+    ["MBA", /\bmba\b/i],
+    ["BBA", /\bbba\b/i],
+    ["ME", /\bmech(?:anical)?\b|\b(?:r\s*-?\s*\d{2}\s+)me\b|\b(?:for|in|of|branch|dept|department)\s+me\b|\bme\b(?=\s+(?:sem|semester|semister|branch|dept|department|[1-4]-[12]|\d(?:st|nd|rd|th)?\s+(?:sem|semester|year)))/i],
+    ["CE", /\bcivil\b|\b(?:r\s*-?\s*\d{2}\s+)ce\b|\b(?:for|in|of|branch|dept|department)\s+ce\b|\bce\b(?=\s+(?:sem|semester|semister|branch|dept|department|[1-4]-[12]|\d(?:st|nd|rd|th)?\s+(?:sem|semester|year)))/i],
+    ["IT", /\binformation technology\b|\b(?:r\s*-?\s*\d{2}\s+)it\b|\b(?:for|in|of|branch|dept|department)\s+it\b|\bit\b(?=\s+(?:sem|semester|semister|branch|dept|department|[1-4]-[12]|\d(?:st|nd|rd|th)?\s+(?:sem|semester|year)))/i],
+    ["AI", /\bartificial intelligence\b|\b(?:r\s*-?\s*\d{2}\s+)ai\b|\b(?:for|in|of|branch|dept|department)\s+ai\b|\bai\b(?=\s+(?:sem|semester|semister|branch|dept|department|[1-4]-[12]|\d(?:st|nd|rd|th)?\s+(?:sem|semester|year)))/i],
+  ];
+  for (const [dept, rx] of checks) {
+    if (rx.test(masked)) {
+      matched.push(dept);
+      masked = masked.replace(new RegExp(rx.source, "gi"), " ");
+    }
+  }
+  // Safe official alias: RVRJC uses branch=cs for CSE (no standalone "CS" branch exists!)
+  if (matched.length === 0 && /\bcs\b/i.test(masked) && !/\bcs\s*\d{3}\b/i.test(masked)) {
+    matched.push("CSE");
+  }
+  if (matched.length === 0) {
+    const std = detectBranch(masked);
+    if (std && std !== "INSTITUTIONAL") matched.push(std);
+  }
+  return { branch: matched.length === 1 ? matched[0]! : "", multiple: matched };
+}
+
+export function answerSemesterCatalogue(
+  intent: ParsedIntent,
+  reg: string,
+  branch: string,
+  multipleBranches: string[],
+  explicitProg: string,
+  allEntries: SemesterCourseEntry[],
+) {
+  const sem = intent.semesterNumber;
+  const scope = intent.semesterScope ?? "subjects";
+  const showTable = Boolean(intent.includeCredits || intent.includePeriods);
+
+  if (multipleBranches.length >= 2) {
+    return {
+      status: "clarification_needed" as const,
+      clarification: `Multiple departments mentioned (${multipleBranches.join(", ")}). Please specify one department at a time.`,
+      answer: `Please ask for one department at a time (${multipleBranches.join(", ")}).`,
+      answerFound: false,
+      documentMatched: false,
+      reason: "semester_catalogue_multiple_branches",
+      confidence: 0,
+    };
+  }
+
+  // Ask ONLY for the missing required parameter(s)!
+  const missing: string[] = [];
+  if (!reg) missing.push("regulation (e.g. R26, R24, R20, or R25 PG)");
+  if (!branch) missing.push("department (e.g. CSE, ECE, EEE, IT, ME, CE, CSBS, CSD, CSM, CSO, AI, AIDS, Chemical, QTC, MBA, MCA)");
+  if (sem === undefined) missing.push("semester (e.g. 1st to 8th sem, or 2-2 / 3-1 / 4-1)");
+  if (missing.length > 0) {
+    return {
+      status: "clarification_needed" as const,
+      clarification: `Please specify the ${missing.join(" and ")}.`,
+      answer: `Please specify the ${missing.join(" and ")}.`,
+      answerFound: false,
+      documentMatched: false,
+      reason: "semester_catalogue_missing_identifier",
+      confidence: 0,
+    };
+  }
+
+  // Resolve programme strictly without mixing UG and PG!
+  const regEntries = allEntries.filter((e) => e.reg === reg && e.dept === branch);
+  let targetProg = explicitProg;
+  if (!targetProg) {
+    if (branch === "MBA") targetProg = "MBA";
+    else if (branch === "MCA") targetProg = "MCA";
+    else {
+      const progsForCombo = Array.from(new Set(regEntries.map((e) => e.prog)));
+      if (progsForCombo.length === 1) targetProg = progsForCombo[0]!;
+      else if (progsForCombo.includes("BTECH")) targetProg = "BTECH";
+      else if (progsForCombo.length > 1) {
+        return {
+          status: "clarification_needed" as const,
+          clarification: `Multiple programmes exist for ${reg} ${branch} (${progsForCombo.join(", ")}). Please specify one.`,
+          answer: `Multiple programmes exist for ${reg} ${branch} (${progsForCombo.join(", ")}). Please specify one.`,
+          answerFound: false,
+          documentMatched: false,
+          reason: "semester_catalogue_multiple_programmes",
+          confidence: 0,
+        };
+      } else {
+        targetProg = reg === "R25" ? "MTECH" : "BTECH";
+      }
+    }
+  }
+
+  const deptProgEntries = regEntries.filter((e) => e.prog === targetProg);
+  const availSems = Array.from(new Set(deptProgEntries.map((e) => e.sem))).sort((a, b) => a - b);
+  const semCourses = deptProgEntries.filter((e) => e.sem === sem);
+
+  const progLabel =
+    targetProg === "MTECH" ? "M.Tech " : targetProg === "MBA" || targetProg === "MCA" ? "" : "";
+  const headerLabel = `${reg} — ${progLabel}${branch} — Semester ${sem}`;
+
+  if (semCourses.length === 0) {
+    let hint = "";
+    if (deptProgEntries.length === 0) {
+      const availRegs = Array.from(new Set(allEntries.filter((e) => e.dept === branch).map((e) => `${e.reg}${e.prog === "MTECH" ? " (M.Tech)" : ""}`))).sort().reverse();
+      if (reg === "R25" && explicitProg === "BTECH") {
+        hint = " R25 is published for PG programmes (M.Tech, MCA, MBA); B.Tech uses R26, R24, or R20.";
+      } else if (availRegs.length > 0) {
+        hint = ` Verified official semester catalogues for ${branch} are available for: ${availRegs.join(", ")}.`;
+      }
+    } else if (availSems.length > 0) {
+      hint = ` Available verified semesters for ${reg} ${progLabel}${branch}: ${availSems.join(", ")}.`;
+    }
+    return {
+      status: "no_matching_document" as const,
+      answer: `Verified ${reg} ${progLabel}${branch} Semester ${sem} catalogue information is currently unavailable.${hint}`,
+      answerFound: false,
+      documentMatched: false,
+      reason: "semester_catalogue_unavailable",
+      confidence: 0,
+    };
+  }
+
+  // Exactly TWO headings: Theory Subjects & Laboratories (grounded in official L/T/P & category).
+  // Mandatory (MC/MNC) & uncoded courses are placed at the END of their respective section.
+  const theory = sortSectionCourses(semCourses.filter((c) => c.section === "theory"));
+  const labs = sortSectionCourses(semCourses.filter((c) => c.section === "lab"));
+  const srcPage = safeExternalUrl(semCourses[0]?.sourcePage) || "https://rvrjcce.ac.in/xacademicregulations.php";
+
+  const renderSection = (heading: string, list: SemesterCourseEntry[]) => {
+    lines.push(heading);
+    if (showTable) lines.push(...formatSemCourseTable(list));
+    else for (const c of list) lines.push(formatSemCourseBullet(c));
+  };
+
+  const lines: string[] = [headerLabel, ""];
+
+  if (scope === "labs") {
+    if (labs.length === 0) {
+      return {
+        status: "no_matching_document" as const,
+        answer: `Verified ${reg} ${progLabel}${branch} Semester ${sem} laboratory information is currently unavailable.`,
+        answerFound: false,
+        documentMatched: false,
+        sourceLabel: `Official ${reg} ${branch} Scheme & Syllabus`,
+        sourceUrl: srcPage,
+        reason: "semester_catalogue_labs_unavailable",
+        confidence: 0.9,
+      };
+    }
+    renderSection("Laboratories", labs);
+  } else if (scope === "theory_only" || scope === "subjects") {
+    if (theory.length === 0) {
+      return {
+        status: "no_matching_document" as const,
+        answer: `Verified ${reg} ${progLabel}${branch} Semester ${sem} theory subject information is currently unavailable.`,
+        answerFound: false,
+        documentMatched: false,
+        sourceLabel: `Official ${reg} ${branch} Scheme & Syllabus`,
+        sourceUrl: srcPage,
+        reason: scope === "theory_only" ? "semester_catalogue_theory_unavailable" : "semester_catalogue_subjects_unavailable",
+        confidence: 0.9,
+      };
+    }
+    renderSection("Theory Subjects", theory);
+  } else {
+    // "both": ALWAYS strictly Theory Subjects + Laboratories (no extra headings!)
+    if (theory.length > 0) {
+      renderSection("Theory Subjects", theory);
+      lines.push("");
+    }
+    if (labs.length > 0) {
+      renderSection("Laboratories", labs);
+    } else {
+      lines.push("Laboratories");
+      lines.push(`Verified ${reg} ${progLabel}${branch} Semester ${sem} laboratory information is currently unavailable.`);
+    }
+  }
+
+  return {
+    status: "ready" as const,
+    answer: lines.join("\n").trim(),
+    answerFound: true,
+    documentMatched: true,
+    sourceLabel: `Official ${reg} ${progLabel}${branch} Scheme & Syllabus`,
+    sourceUrl: srcPage,
+    source: {
+      id: `SEM-${reg}-${targetProg}-${branch}-S${sem}`,
+      title: `${headerLabel} Official Scheme`,
+      category: "curriculum",
+      documentType: "Semester Scheme",
+      department: branch,
+      regulation: reg,
+      subjectCode: "",
+      year: "",
+      format: "html",
+      verificationStatus: "verified_official",
+      publicationDate: "",
+      pdfUrl: "",
+      sourcePage: srcPage,
+    },
+    reason: "semester_catalogue_matched",
+    confidence: 0.99,
+  };
 }

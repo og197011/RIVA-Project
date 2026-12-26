@@ -98,6 +98,85 @@ type Props = {
   inline?: boolean;
 };
 
+function renderMessageText(text: string) {
+  if (!text.includes("\n|")) return text;
+  const lines = text.split("\n");
+  const blocks: Array<{ kind: "text"; content: string } | { kind: "table"; headers: string[]; rows: string[][] }> = [];
+  let i = 0;
+  let textBuf: string[] = [];
+
+  const flushText = () => {
+    if (textBuf.length > 0) {
+      blocks.push({ kind: "text", content: textBuf.join("\n") });
+      textBuf = [];
+    }
+  };
+
+  while (i < lines.length) {
+    const line = lines[i] ?? "";
+    const next = lines[i + 1] ?? "";
+    if (
+      line.trim().startsWith("|") &&
+      line.trim().endsWith("|") &&
+      /^\|[\s\-:|]+\|$/.test(next.trim())
+    ) {
+      flushText();
+      const splitRow = (r: string) =>
+        r.trim().slice(1, -1).split("|").map((cell) => cell.trim());
+      const headers = splitRow(line);
+      i += 2;
+      const rows: string[][] = [];
+      while (i < lines.length) {
+        const rl = (lines[i] ?? "").trim();
+        if (!rl.startsWith("|") || !rl.endsWith("|")) break;
+        rows.push(splitRow(rl));
+        i++;
+      }
+      blocks.push({ kind: "table", headers, rows });
+      continue;
+    }
+    textBuf.push(line);
+    i++;
+  }
+  flushText();
+
+  if (!blocks.some((b) => b.kind === "table")) return text;
+  return blocks.map((b, bi) => {
+    if (b.kind === "text") {
+      return b.content.length > 0 ? <div key={`t-${bi}`}>{b.content}</div> : null;
+    }
+    return (
+      <div key={`tbl-${bi}`} className="my-2 overflow-x-auto rounded-lg border border-slate-200 bg-white">
+        <table className="w-full border-collapse text-left text-[11.5px] leading-snug">
+          <thead>
+            <tr className="bg-[#0d2a5c] text-white">
+              {b.headers.map((h, hi) => (
+                <th key={hi} className="whitespace-nowrap px-2 py-1.5 font-semibold">
+                  {h}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {b.rows.map((row, ri) => (
+              <tr key={ri} className={ri % 2 === 1 ? "bg-slate-50" : "bg-white"}>
+                {row.map((cell, ci) => (
+                  <td
+                    key={ci}
+                    className={`border-t border-slate-100 px-2 py-1.5 align-top ${ci === 0 ? "whitespace-nowrap font-semibold text-[#0d2a5c]" : ci >= 2 ? "whitespace-nowrap" : ""}`}
+                  >
+                    {cell}
+                  </td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    );
+  });
+}
+
 export function RivaAssistant({
   open,
   onOpenChange,
@@ -334,7 +413,7 @@ export function RivaAssistant({
                     Clarification needed (strict academic retrieval)
                   </div>
                 )}
-                {m.text}
+                {m.role === "assistant" ? renderMessageText(m.text) : m.text}
 
                 {/* Source Metadata Badge */}
                 {m.source && (

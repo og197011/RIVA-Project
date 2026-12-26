@@ -11,6 +11,8 @@ export type HighLevelIntent =
   | "catalogue_stats"
   | "navigation_help"
   | "academic_calendar_query"
+  | "semester_catalogue"
+  | "mini_academic_qa"
   | "exam_timetable_query"
   | "comparison"
   | "course_content_query"
@@ -36,6 +38,8 @@ export type UnitFollowupMode =
   | "original_pdf"
   | "source_attribution";
 
+export type SemesterScopeRequest = "subjects" | "labs" | "both" | "theory_only";
+
 export type ParsedIntent = {
   intent: HighLevelIntent;
   unitNumber?: string; // "I", "II", "III", "IV", "V", "VI", "LAST"
@@ -46,6 +50,11 @@ export type ParsedIntent = {
   studyYear?: "I Year" | "II Year" | "III Year" | "IV Year";
   calendarProgramme?: "BTech" | "BBA" | "MBA" | "MCA" | "MTech";
   calendarMilestone?: "class_work" | "first_mid" | "last_working_day" | "second_mid" | "sem_end" | "all";
+  semesterNumber?: number; // 1..8
+  semesterScope?: SemesterScopeRequest;
+  includeCredits?: boolean;
+  includePeriods?: boolean;
+  yearSemShorthand?: string; // e.g. "4-1"
   wantsPdf: boolean;
   referencesPreviousDoc: boolean;
   switchesSubject: boolean;
@@ -78,6 +87,69 @@ export function extractUnitNumber(text: string): string | undefined {
     text.match(/\b(first|second|third|fourth|fifth|sixth|final|last)\s+unit\b/i);
   if (!m?.[1]) return undefined;
   return UNIT_NUM_MAP[m[1].toLowerCase()];
+}
+
+const SEM_WORD_MAP: Record<string, number> = {
+  "1": 1, "1st": 1, first: 1, one: 1, i: 1,
+  "2": 2, "2nd": 2, second: 2, two: 2, ii: 2,
+  "3": 3, "3rd": 3, third: 3, three: 3, iii: 3,
+  "4": 4, "4th": 4, fourth: 4, four: 4, iv: 4,
+  "5": 5, "5th": 5, fifth: 5, five: 5, v: 5,
+  "6": 6, "6th": 6, sixth: 6, six: 6, vi: 6,
+  "7": 7, "7th": 7, seventh: 7, seven: 7, vii: 7,
+  "8": 8, "8th": 8, eighth: 8, eight: 8, viii: 8,
+};
+
+export function extractSemesterSpec(raw: string): {
+  semesterNumber?: number;
+  yearSemShorthand?: string;
+} {
+  const q = raw.toLowerCase();
+  // 1) "4th year first semester", "3rd year 2nd sem", "II year I sem"
+  const yrSemM = q.match(
+    /\b(1st|2nd|3rd|4th|first|second|third|fourth|iv|iii|ii|i|[1-4])\s*(?:year|yr)\s*(?:[-–,]?\s*)(1st|2nd|first|second|ii|i|[12])\s*(?:sem|semester|semister)\b/,
+  );
+  if (yrSemM?.[1] && yrSemM[2]) {
+    const yr = SEM_WORD_MAP[yrSemM[1]];
+    const si = SEM_WORD_MAP[yrSemM[2]];
+    if (yr && yr >= 1 && yr <= 4 && (si === 1 || si === 2)) {
+      return { semesterNumber: (yr - 1) * 2 + si, yearSemShorthand: `${yr}-${si}` };
+    }
+  }
+
+  // 2) "4-1", "2-2", "3-1" shorthand (guard against academic years like 2026-27 or regulations like R-24)
+  const shM = q.match(/(?:^|\s)([1-4])\s*[-/]\s*([12])(?=\s|$|[.,?!]|\s*(?:sem|semester|subject|lab|course))/);
+  if (shM?.[1] && shM[2]) {
+    const yr = Number(shM[1]);
+    const si = Number(shM[2]);
+    return { semesterNumber: (yr - 1) * 2 + si, yearSemShorthand: `${yr}-${si}` };
+  }
+
+  // 3) "sem 4", "semester-IV", "sem-5", "semester 5"
+  const postM = q.match(/\b(?:sem|semester|semister)[\s\-–:]*(viii|vii|vi|iv|iii|ii|i|v|[1-8]|first|second|third|fourth|fifth|sixth|seventh|eighth)(?:\b)/);
+  if (postM?.[1]) {
+    const n = SEM_WORD_MAP[postM[1]];
+    if (n !== undefined) return { semesterNumber: n };
+  }
+
+  // 4) "4th sem", "fourth semester", "IV sem", "5 sem"
+  const preM = q.match(/\b(1st|2nd|3rd|4th|5th|6th|7th|8th|first|second|third|fourth|fifth|sixth|seventh|eighth|viii|vii|vi|iv|iii|ii|i|v|[1-8])\s*(?:[-–]?\s*)(?:sem|semester|semister)\b/);
+  if (preM?.[1]) {
+    const n = SEM_WORD_MAP[preM[1]];
+    if (n !== undefined) return { semesterNumber: n };
+  }
+
+  return {};
+}
+
+function detectSemesterScope(q: string): SemesterScopeRequest {
+  const hasLab = /\b(labs?|laborator(?:y|ies)|practicals?)\b/.test(q);
+  const hasSubj = /\b(subjects?|courses?|papers?|titles?|codes?|syllabus|syllabi|curriculum|scheme)\b/.test(q);
+  const hasTheoryOnly = /\b(?:only\s+)?theory(?:\s+subjects?|\s+courses?)?\b/.test(q);
+  if (hasTheoryOnly && !hasLab) return "theory_only";
+  if (hasLab && hasSubj) return "both";
+  if (hasLab && !hasSubj) return "labs";
+  return "subjects";
 }
 
 export function detectSyllabusSection(text: string): SyllabusSectionRequest {
@@ -196,6 +268,10 @@ export function parseStructuredIntent(rawQuery: string): ParsedIntent {
 
   const unitNumber = extractUnitNumber(q);
   const syllabusSection = detectSyllabusSection(q);
+  const semSpec = extractSemesterSpec(q);
+  const semesterScope = detectSemesterScope(q);
+  const includeCredits = /\bcredits?\b/.test(q);
+  const includePeriods = /\b(periods?|l\s*[/\-]\s*t\s*[/\-]\s*p|\bltp\b|hours?\s*\/?\s*(?:per\s+)?week|weekly\s+periods?|periods?\s+per\s+week)\b/.test(q);
 
   const base: ParsedIntent = {
     intent: "institutional_info",
@@ -210,6 +286,11 @@ export function parseStructuredIntent(rawQuery: string): ParsedIntent {
     ...(studyYear ? { studyYear } : {}),
     ...(calendarProgramme ? { calendarProgramme } : {}),
     calendarMilestone,
+    ...(semSpec.semesterNumber !== undefined ? { semesterNumber: semSpec.semesterNumber } : {}),
+    ...(semSpec.yearSemShorthand ? { yearSemShorthand: semSpec.yearSemShorthand } : {}),
+    semesterScope,
+    includeCredits,
+    includePeriods,
   };
 
   // 1. Out-of-domain guard (weather, cricket live score, stock price, movies, recipes, etc.)
@@ -283,6 +364,30 @@ export function parseStructuredIntent(rawQuery: string): ParsedIntent {
     return { ...base, intent: "academic_calendar_query" };
   }
 
+  // 4.5. Mini academic terminology questions (short, direct answers — before comparison so "difference between lecture and tutorial" matches cleanly!)
+  const hasRegTokenEarly = /\br\s*[-_.]?\s*\d{2}\b/.test(q);
+  const isMiniLtpTuple = /\b(?:what\s+does|what\s+is|meaning\s+of|explain)\s+\d{1,2}\s*[/\-]\s*\d{1,2}\s*[/\-]\s*\d{1,2}(?:\s+mean)?\b/.test(q) || /^\s*\d{1,2}\s*[/\-]\s*\d{1,2}\s*[/\-]\s*\d{1,2}\s*\??\s*$/.test(q);
+  const isMiniAcademicTerm =
+    !hasSubjectCodeToken &&
+    semSpec.semesterNumber === undefined &&
+    !hasRegTokenEarly &&
+    (
+      isMiniLtpTuple ||
+      /\b(?:what\s+(?:does|is|are)|meaning\s+of|define|explain|difference\s+between|\bvs\.?\b|\bversus\b)\b/.test(q)
+    ) &&
+    (
+      isMiniLtpTuple ||
+      /\bl\s*[/\-]\s*t\s*[/\-]\s*p\b|\bltp\b|\bl\s+t\s+p\b/.test(q) ||
+      /\b(sec|skill\s+enhancement\s+course|mc|mnc|mandatory\s+course|credits?)\b/.test(q) ||
+      /\b(theory\s+(?:subject|course)|practical\s+(?:subject|course)|lab(?:oratory)?\s+(?:subject|course))\b/.test(q) ||
+      /\b(lecture|tutorial|practical)\s*(?:period|periods|hour|hours|and|vs\.?|versus|mean)\b/.test(q) ||
+      /\b(bs|bsc|es|esc|hs|hsc|pc|pe|oe|pr|pj|sc|moocs?)\s*(?:mean|means|stand\s+for|category|\?|$)/.test(q)
+    ) &&
+    !/\b(minimum\s+credits?|promotion|detention|cgpa|sgpa|attendance|condonation|how\s+many|fee|fees|admission|hostel)\b/.test(q);
+  if (isMiniAcademicTerm) {
+    return { ...base, intent: "mini_academic_qa" };
+  }
+
   // 5. Course comparison
   if (/\b(compare|comparison|difference\s+between|versus|\bvs\.?\b)\b/.test(q)) {
     return { ...base, intent: "comparison" };
@@ -305,9 +410,50 @@ export function parseStructuredIntent(rawQuery: string): ParsedIntent {
   // 8. Regulation rule / clause QA (attendance, condonation, medical, SGPA, CGPA, promotion, credits, gap year, detention, etc.)
   if (
     /\b(regulation|regulations|regs?|attendance|condonation|condoned|medical\s+(?:reason|ground)|shortage|detention|detained|sgpa|cgpa|grading|grade\s+point|promotion|promot(?:ed|ion)|minimum\s+credits?|credit\s+transfer|gap\s+year|pass(?:ing)?\s+marks?|malpractice|honors|minor\s+degree|readmission|supplementary\s+rule)\b/.test(q) &&
-    !/\b(browse|which\s+page)\b/.test(q)
+    !/\b(browse|which\s+page)\b/.test(q) &&
+    !(semSpec.semesterNumber !== undefined && /\b(subjects?|courses?|labs?|laborator(?:y|ies)|codes?)\b/.test(q))
   ) {
     return { ...base, intent: "regulation_qa" };
+  }
+
+  // 8.5. Semester-wise subject & laboratory catalogue request (NO single subject code)
+  const hasRegToken = /\br\s*[-_.]?\s*\d{2}\b/.test(q);
+  const hasBranchToken =
+    /\b(csbs|csd|csm|cso|cse|cs|aids|ai|qtc|ece|eee|it|mech|mechanical|ce|civil|chemical|chem|che|mba|mca|bba)\b/.test(
+      q.replace(/\b(give|show|tell|get|find|send|fetch|list|bring)\s+me\b/g, "$1 __"),
+    ) || /\b(?:r\s*-?\s*\d{2}\s+)me\b/.test(q);
+  const asksSemCatalogueWords =
+    /\b(subjects?|labs?|laborator(?:y|ies)|subject\s+codes?|course\s+codes?|course\s+list|theory\s+subjects?)\b/.test(q);
+  const isCoursesOfferedInfo =
+    /\b(courses?\s+offered|what\s+courses|which\s+(?:undergraduate|ug|pg|b\.?tech)?\s*(?:courses|departments|branches)|list\s+of\s+departments)\b/.test(q) &&
+    semSpec.semesterNumber === undefined;
+  const isFacilityLabsInfo =
+    /\b(campus\s+labs?|computer\s+labs?|facility|facilities|infrastructure|equipment|how\s+many\s+labs?)\b/.test(q) &&
+    semSpec.semesterNumber === undefined &&
+    !hasRegToken;
+  const isSemWithSyllabus =
+    semSpec.semesterNumber !== undefined &&
+    (hasRegToken || hasBranchToken) &&
+    !unitNumber &&
+    syllabusSection === "overview" &&
+    !unitFollowupMode;
+
+  const isSingleDocLookupPhrase =
+    /\b(?:lab|laboratory|theory|subject)\s+syllabus\b/.test(q) &&
+    semSpec.semesterNumber === undefined;
+
+  if (
+    !hasSubjectCodeToken &&
+    !unitFollowupMode &&
+    !isCoursesOfferedInfo &&
+    !isFacilityLabsInfo &&
+    !isSingleDocLookupPhrase &&
+    (
+      (asksSemCatalogueWords && (semSpec.semesterNumber !== undefined || hasRegToken || /\b(sem|semester|semister)\b/.test(q))) ||
+      isSemWithSyllabus
+    )
+  ) {
+    return { ...base, intent: "semester_catalogue" };
   }
 
   // 9. Course content follow-up / question ("What are the unit titles...", "What topics are listed under Unit I?", "Explain the next unit", "Which official document did you use?")

@@ -15,6 +15,7 @@ import {
   getNotices,
   getRegulationClauses,
   getRetrievalIndex,
+  getSemesterCatalogue,
   getStats,
   getStructuredSyllabi,
   getStructuredSyllabiByRegCode,
@@ -25,9 +26,12 @@ import {
   answerCatalogueStats,
   answerCombinedBookSubject,
   answerExamTimetables,
+  answerMiniAcademicQuestion,
   answerNavigationHelp,
   answerRegulationClause,
+  answerSemesterCatalogue,
   answerSyllabusStructured,
+  detectSemesterBranch,
   tryAnswerSpecificFee,
 } from "@/lib/riva-answerers";
 import {
@@ -572,6 +576,17 @@ export const Route = createFileRoute("/api/public/ask")({
 
         // Lazy per-intent dataset loading (avoids eagerly fetching/parsing all 17.23 MB on cold start!)
 
+        // Short academic terminology questions (zero dataset fetch, concise direct answer!)
+        if (parsed.intent === "mini_academic_qa") {
+          return respond({
+            schemaVersion: "4.1.0",
+            ok: true,
+            query: question,
+            mode: "rvrjc",
+            ...answerMiniAcademicQuestion(question),
+          });
+        }
+
         // Academic Calendar structured lookup (loads only 27 KB academic_calendars.json!)
         if (parsed.intent === "academic_calendar_query") {
           const calendars = await getAcademicCalendars(request);
@@ -581,6 +596,34 @@ export const Route = createFileRoute("/api/public/ask")({
             query: question,
             mode: "rvrjc",
             ...answerAcademicCalendar(question, parsed, reg, calendars),
+          });
+        }
+
+        // Semester-wise subject & laboratory catalogue (lazy-loads only 442 KB semester_catalogue.json!)
+        if (parsed.intent === "semester_catalogue") {
+          if (finalRegs.length >= 2) {
+            return respond({
+              schemaVersion: "4.1.0",
+              ok: true,
+              status: "clarification_needed",
+              query: question,
+              clarification: `Multiple regulations specified (${finalRegs.join(", ")}). Please ask for one regulation at a time.`,
+              answer: `Please specify one regulation at a time (${finalRegs.join(", ")}). RIVA never mixes courses across regulations.`,
+              answerFound: false,
+              documentMatched: false,
+              mode: "rvrjc",
+              reason: "semester_catalogue_multiple_regulations",
+              confidence: 0,
+            });
+          }
+          const semEntries = await getSemesterCatalogue(request);
+          const semBranch = detectSemesterBranch(question);
+          return respond({
+            schemaVersion: "4.1.0",
+            ok: true,
+            query: question,
+            mode: "rvrjc",
+            ...answerSemesterCatalogue(parsed, reg, semBranch.branch, semBranch.multiple, prog, semEntries),
           });
         }
 

@@ -6,7 +6,16 @@
 // You can pass additional config via defineConfig({ vite: { ... }, etc... }) if needed.
 import { defineConfig } from "@lovable.dev/vite-tanstack-config";
 
+const previewBranch = process.env["BRANCH"] ?? "";
+const previewLabel =
+  previewBranch === "deployment.2" ? "Deployment.2 — RIVA Final Repair.2" : "";
+
 export default defineConfig({
+  vite: {
+    define: {
+      "import.meta.env.VITE_RIVA_PREVIEW_LABEL": JSON.stringify(previewLabel),
+    },
+  },
   tanstackStart: {
     // Redirect TanStack Start's bundled server entry to src/server.ts (our SSR error wrapper).
     // nitro/vite builds from this

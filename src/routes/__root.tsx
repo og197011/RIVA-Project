@@ -72,12 +72,22 @@ function ErrorComponent({ error, reset }: { error: Error; reset: () => void }) {
   );
 }
 
+const PREVIEW_LABEL =
+  (import.meta.env["VITE_RIVA_PREVIEW_LABEL"] as string | undefined) ?? "";
+
 export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()({
   head: () => ({
     meta: [
       { charSet: "utf-8" },
       { name: "viewport", content: "width=device-width, initial-scale=1" },
-      { title: "RIVA — RVRJC Intelligent Virtual Assistant" },
+      {
+        title: PREVIEW_LABEL
+          ? `${PREVIEW_LABEL} | RIVA`
+          : "RIVA — RVRJC Intelligent Virtual Assistant",
+      },
+      ...(PREVIEW_LABEL
+        ? [{ name: "x-riva-deployment", content: PREVIEW_LABEL }]
+        : []),
       { name: "description", content: "Official-source institutional AI assistant and searchable document repository for R.V.R. & J.C. College of Engineering (Autonomous), Guntur." },
       { name: "author", content: "RIVA — RVRJC Intelligent Virtual Assistant" },
       { property: "og:title", content: "RIVA — RVRJC Intelligent Virtual Assistant" },
@@ -118,6 +128,14 @@ function RootComponent() {
 
   return (
     <QueryClientProvider client={queryClient}>
+      {PREVIEW_LABEL && (
+        <div
+          role="status"
+          className="w-full bg-amber-500 px-3 py-1 text-center text-[11.5px] font-bold tracking-wide text-slate-950"
+        >
+          Preview Build: {PREVIEW_LABEL}
+        </div>
+      )}
       {/* Required: nested routes render here. Removing <Outlet /> breaks all child routes. */}
       <Outlet />
     </QueryClientProvider>
