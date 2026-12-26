@@ -1384,7 +1384,7 @@ export function parseStructuredIntent(rawQuery: string): ParsedIntent {
     /\bbrowse\b/.test(q) ||
     /\bwhich\s+page\s+(?:can\s+i|to|shows?|lists?|has)\s+(?:browse|all)\b/.test(q);
   if (
-    /\b(regulation|regulations|regs?|attendance|condonation|condoned|medical\s+(?:reason|ground)|shortage|detention|detained|sgpa|cgpa|grading|grade\s+point|promotion|promot(?:ed|ion)|minimum\s+credits?|total\s+credits?|required\s+credits?|credit\s+requirement|credits?\s+(?:are\s+)?required|degree\s+credits?|credits?\s+to\s+graduate|credit\s+transfer|gap\s+year|pass(?:ing)?\s+marks?|malpractice|honou?rs?|minor\s+degree|readmission|supplementary|semester[\s-]*end\s+exam(?:ination)?|internal\s+assessment|internal\s+(?:and\s+external\s+)?marks?|external\s+exam(?:ination)?|sessional\s+marks?|mid[\s-]*exam(?:ination)?s?|assignment|quiz(?:zes)?|weightage|course\s+registration|course\s+withdrawal|elective\s+registration|rounding|decimal|lateral[\s-]*entry|internship|project\s+evaluation)\b/.test(
+    /\b(regulation|regulations|regs?|attendance|condonation|condoned|medical\s+(?:reason|ground)|shortage|detention|detained|sgpa|cgpa|grading|grade\s+points?|promotion|promot(?:ed|ion)|minimum\s+credits?|total\s+credits?|required\s+credits?|credit\s+requirement|credits?\s+(?:are\s+)?required|degree\s+credits?|credits?\s+to\s+graduate|credit\s+transfer|gap\s+year|pass(?:ing)?\s+(?:marks?|requirements?)|malpractice|honou?rs?|minor\s+degree|readmission|supplementary|semester[\s-]*end\s+exam(?:ination)?|internal\s+assessment|internal\s+(?:and\s+external\s+)?marks?|external\s+exam(?:ination)?|sessional\s+marks?|mid[\s-]*exam(?:ination)?s?|assignment|quiz(?:zes)?|weightage|course\s+registration|course\s+withdrawal|elective\s+registration|rounding|decimal|lateral[\s-]*entry|internship|project\s+evaluation)\b/.test(
       q,
     ) &&
     !isUiBrowseWhichPage &&
@@ -1442,6 +1442,11 @@ export function parseStructuredIntent(rawQuery: string): ParsedIntent {
     /\b(?:lab|laboratory|theory|subject)\s+syllabus\b/.test(q) &&
     semSpec.semesterNumber === undefined;
 
+  const isBareScopeOnly =
+    /^\s*(?:only|just)\s+(?:the\s+)?(?:labs?|laborator(?:y|ies)|theory(?:\s+subjects?)?)\s*[.?!]*$/.test(
+      q,
+    );
+
   const isBareRegBranch =
     /^\s*r\s*[-_.]?\s*\d{2}\s+(?:csbs|csd|csm|cso|cse|cs|aids|ai|qtc|ece|eee|it|mech|mechanical|ce|civil|chemical|chem|che|mba|mca|bba)\s*[.?!]*$/.test(
       q,
@@ -1458,6 +1463,7 @@ export function parseStructuredIntent(rawQuery: string): ParsedIntent {
     !isFacilityLabsInfo &&
     !isSingleDocLookupPhrase &&
     (isBareRegBranch ||
+      isBareScopeOnly ||
       isSemTotalLoad ||
       (asksSemCatalogueWords &&
         (semSpec.semesterNumber !== undefined ||

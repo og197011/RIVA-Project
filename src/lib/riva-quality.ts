@@ -117,6 +117,10 @@ const SINGLE_INTENT_EXCLUSION_PATTERNS: Array<[string, RegExp]> = [
     /\b(?:course\s+)?registration\s+(?:and|&)\s+(?:withdrawal|elective)\b|\bwithdrawal\s+(?:and|&)\s+registration\b/i,
   ],
   [
+    "supplementary_and_eligibility",
+    /\bsupplementary\b[^?!.;]{0,50}\beligib|\beligib[^?!.;]{0,50}\bsupplementary\b|\band\s+what\s+are\s+(?:the\s+)?(?:eligibility\s+)?conditions?\b/i,
+  ],
+  [
     "same_fee_categories",
     /\bcategory[\s-]*a\b[^?!.;]{0,30}\bcategory[\s-]*b\b|\bconvener\b[^?!.;]{0,30}\bmanagement\b/i,
   ],

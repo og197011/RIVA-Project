@@ -784,15 +784,31 @@ export function answerRegulationClause(
   const isPgBook = book.prog === "MBA" || book.prog === "MCA" || book.prog === "MTECH";
   const asksPgExcludedUgRule =
     isPgBook && /\b(lateral[\s-]*entry|honou?rs?(?:\s+degree)?|minor\s+degree)\b/.test(ql);
-  if (asksPgExcludedUgRule) {
-    const featureLabel = /\blateral/i.test(ql)
-      ? "lateral-entry admission"
-      : "Honors / Minor degree";
+  const asksLegacyBtechNoHonors =
+    book.prog === "BTECH" &&
+    (book.reg === "R18" || book.reg === "R16" || book.reg === "R12") &&
+    /\bhonou?rs?\b/.test(ql) &&
+    /\bminor\b/.test(ql);
+  const asksMissingElectiveRule =
+    /\belective\b/.test(ql) && !book.clauses.some((c) => /\belective\b/i.test(c.text));
+  if (asksPgExcludedUgRule || asksLegacyBtechNoHonors || asksMissingElectiveRule) {
+    const featureLabel = asksMissingElectiveRule
+      ? "elective registration"
+      : asksLegacyBtechNoHonors
+        ? "Honors / Minor degree credit requirements"
+        : /\blateral/i.test(ql)
+          ? "lateral-entry admission"
+          : "Honors / Minor degree";
+    const naMsg = asksMissingElectiveRule
+      ? `Honest Note: No explicit ${featureLabel} clause is present in the extracted text of ${book.reg} ${book.prog}. Check the linked official PDF for any departmental curriculum notes.`
+      : asksLegacyBtechNoHonors
+        ? `Honest Note: ${featureLabel} are not specified in the ${book.reg} ${book.prog} regulation booklet (Honors / Minor degree programmes were introduced in later regulations such as R20, R24, and R26).`
+        : `Honest Note: ${featureLabel} provisions apply to B.Tech (UG) programmes and are not applicable under ${book.reg} ${book.prog} (PG) regulations.`;
     const lines = [
       `📘 ${book.title}`,
       `Identifiers: ${book.reg} · ${book.prog} · Regulation · Verified Official PDF`,
       "",
-      `Honest Note: ${featureLabel} provisions apply to B.Tech (UG) programmes and are not applicable under ${book.reg} ${book.prog} (PG) regulations.`,
+      naMsg,
       ...(!book.hasPageMarkers
         ? [
             "",
