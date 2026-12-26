@@ -108,12 +108,38 @@ export type OrdinalRef = {
   section?: "theory" | "lab";
 };
 
+export type OutputConstraintField =
+  | "codes"
+  | "titles"
+  | "credits"
+  | "ltp"
+  | "pdf"
+  | "units"
+  | "outcomes"
+  | "objectives"
+  | "textbooks"
+  | "experiments"
+  | "total_ltp"
+  | "total_credits"
+  | "page";
+
+export type OutputExcludedField =
+  "credits" | "ltp" | "units" | "outcomes" | "pdf" | "theory" | "labs";
+
+export type OutputConstraints = {
+  requestedFields: OutputConstraintField[];
+  excludedFields: OutputExcludedField[];
+  verbosity: "short" | "default" | "detailed";
+  onlyFlag: boolean;
+};
+
 export type ParsedIntent = {
   intent: HighLevelIntent;
   unitNumber?: string; // "I", "II", "III", "IV", "V", "VI", "LAST"
   unitFollowupMode?: UnitFollowupMode;
   syllabusSection?: SyllabusSectionRequest;
   subjectField?: SubjectFieldRequest;
+  outputConstraints?: OutputConstraints;
   ordinalRef?: OrdinalRef;
   contextualSemOrdinal?: number;
   academicYear?: string; // "2026-27"
@@ -328,10 +354,11 @@ function detectSemesterScope(q: string): { scope: SemesterScopeRequest; explicit
     /\b(?:only|just)\s+(?:the\s+)?theory(?:\s+subjects?|\s+courses?)?\b|\btheory(?:\s+subjects?|\s+courses?)?\s+only\b|\bwhat\s+about\s+theory\b|\band\s+theory\b|\bhow\s+about\s+theory\b|\btheory\s*\?/.test(
       q,
     );
+  const hasLectureOrTutorial = /\b(lecture|tutorial|theory)\b/.test(q);
   if (onlyTheory && !hasLab) return { scope: "theory_only", explicit: true };
   if (onlyLab) return { scope: "labs", explicit: true };
   if (hasAll) return { scope: "both", explicit: true };
-  if (hasLab && hasSubj) return { scope: "both", explicit: true };
+  if (hasLab && (hasSubj || hasLectureOrTutorial)) return { scope: "both", explicit: true };
   if (hasLab && !hasSubj) return { scope: "labs", explicit: true };
   if (hasSubj) return { scope: "both", explicit: false };
   return { scope: "both", explicit: false };
@@ -868,7 +895,7 @@ export function detectPronounReference(
 
 function detectCalculatorCue(q: string): CalculatorCue | undefined {
   const isCalcAction =
-    /\b(calculat(?:e|or)|comput(?:e|ation)|estimat(?:e|or)|convert\s+\d|how\s+many\s+(?:more\s+)?classes\s+(?:do\s+i\s+need|are\s+needed|to\s+reach|to\s+attend|can\s+i\s+(?:bunk|miss|skip))|if\s+i\s+attended\s+\d|\battended\s+\d+\s*(?:out\s+of|\/)\s*\d+|need\s+for\s+[a-z+]\s+grade|my\s+(?:sgpa|cgpa|attendance|internal|cie)\s*(?:is|=|:))\b/.test(
+    /\b(calculat(?:e|or)|comput(?:e|ation)|estimat(?:e|or)|convert\s+(?:a\s+|my\s+)?(?:cgpa\s+(?:of\s+)?)?\d|convert\s+\d+(?:\.\d+)?\s+cgpa|\d+(?:\.\d+)?\s+cgpa\s+(?:to|in(?:to)?)\s+(?:percent|percentage|%)|how\s+many\s+(?:more\s+|consecutive\s+|additional\s+)?classes\s+(?:do\s+i\s+need|must\s+i\s+attend|are\s+needed|to\s+reach|to\s+attend|can\s+i\s+(?:bunk|miss|skip))|if\s+i\s+attended\s+\d|\battended\s+\d+\s*(?:classes?\s*)?(?:out\s+of|of|\/)\s*\d+|\b\d+\s+attended\s+classes?\s+(?:out\s+of|of|\/)\s*\d+|need\s+for\s+[a-z+]\s+grade|my\s+(?:sgpa|cgpa|attendance|internal|cie)\s*(?:is|=|:))\b/.test(
       q,
     );
   if (!isCalcAction) return undefined;
@@ -880,6 +907,162 @@ function detectCalculatorCue(q: string): CalculatorCue | undefined {
   if (/\b(see|external|target\s+grade|marks?\s+needed)\b/.test(q)) return "see_target";
   if (/\b(credit\s+total|total\s+credits|credit\s+progress)\b/.test(q)) return "credits";
   return "sgpa";
+}
+
+export function parseOutputConstraints(rawQuery: string): OutputConstraints {
+  const q = normalizeTypos(
+    String(rawQuery ?? "")
+      .toLowerCase()
+      .replace(/\s+/g, " ")
+      .trim(),
+  );
+  const requested = new Set<OutputConstraintField>();
+  const excluded = new Set<OutputExcludedField>();
+
+  const hasNegationCredits =
+    /\b(?:without|exclude|excluding|except|no|don'?t\s+(?:include|show|give)|hide|omit|skip)\s+(?:the\s+)?(?:(?:l\s*[/-]\s*t\s*[/-]\s*p|ltp|periods?)\s+(?:and|&|or|,)\s+)?credits?\b/.test(
+      q,
+    );
+  const hasNegationLtp =
+    /\b(?:without|exclude|excluding|except|no|don'?t\s+(?:include|show|give)|hide|omit|skip)\s+(?:the\s+)?(?:credits?\s+(?:and|&|or|,)\s+)?(?:l\s*[/-]\s*t\s*[/-]\s*p|ltp|periods?(?:\s*\/\s*week|\s+per\s+week)?)\b/.test(
+      q,
+    );
+  const hasNegationPdf =
+    /\b(?:without|exclude|excluding|no|don'?t\s+(?:include|show|give)|hide|omit)\s+(?:the\s+)?(?:pdfs?|links?|downloads?)\b/.test(
+      q,
+    );
+  const hasNegationTheory =
+    /\b(?:without|exclude|excluding|no|don'?t\s+(?:include|show|give)|hide|omit)\s+(?:the\s+)?theory(?:\s+subjects?)?\b/.test(
+      q,
+    );
+  const hasNegationLabs =
+    /\b(?:without|exclude|excluding|no|don'?t\s+(?:include|show|give)|hide|omit)\s+(?:the\s+)?(?:labs?|laborator(?:y|ies)|practicals?)\b/.test(
+      q,
+    );
+
+  if (hasNegationCredits) excluded.add("credits");
+  if (hasNegationLtp) excluded.add("ltp");
+  if (hasNegationPdf) excluded.add("pdf");
+  if (hasNegationTheory) excluded.add("theory");
+  if (hasNegationLabs) excluded.add("labs");
+
+  const onlyFlag =
+    /\b(?:only|just)\b/.test(q) && !/\bnot\s+only\b/.test(q) && !/\bonly\s+one\b/.test(q);
+
+  if (
+    /\b(total\s+(?:lecture|tutorial|practical|l\s*[/-]\s*t\s*[/-]\s*p|ltp|periods?)|how\s+many\s+total\s+(?:lecture|tutorial|practical|periods?))\b/.test(
+      q,
+    )
+  ) {
+    requested.add("total_ltp");
+  }
+  if (
+    /\b(total\s+credit\s+load|total\s+credits?\s+(?:in|for|of)|how\s+many\s+total\s+credits?)\b/.test(
+      q,
+    )
+  ) {
+    requested.add("total_credits");
+  }
+
+  if (/\bcredits?\b/.test(q) && !hasNegationCredits && !requested.has("total_credits")) {
+    if (
+      onlyFlag &&
+      /\bcredits?\s+(?:only|just)\b|\b(?:only|just)\s+(?:the\s+)?credits?\b/.test(q)
+    ) {
+      requested.add("credits");
+    } else if (!/\b(minimum|graduation|degree|required|condonation|promotion)\b/.test(q)) {
+      requested.add("credits");
+    }
+  }
+  if (
+    /\b(l\s*[/-]\s*t\s*[/-]\s*p|ltp|periods?)\b/.test(q) &&
+    !hasNegationLtp &&
+    !requested.has("total_ltp")
+  ) {
+    requested.add("ltp");
+  }
+  if (
+    /\b(unit[\s-]*wise\s+syllabus|all\s+(?:the\s+)?units?|unit\s+(?:headings?|titles?|names?))\b/.test(
+      q,
+    )
+  ) {
+    requested.add("units");
+  }
+  if (/\b(course\s+outcomes?|outcomes?\s+of|\bcos\b)\b/.test(q)) {
+    requested.add("outcomes");
+  }
+  if (/\b(course\s+objectives?|objectives?\s+of)\b/.test(q)) {
+    requested.add("objectives");
+  }
+  if (/\b(text\s*books?|reference\s*books?)\b/.test(q)) {
+    requested.add("textbooks");
+  }
+  if (/\bexperiments?\b/.test(q)) {
+    requested.add("experiments");
+  }
+  if (/\bwhich\s+page\b|\bpage\s+number\b/.test(q)) {
+    requested.add("page");
+  }
+  if (/\b(pdf|download)\b/.test(q) && !hasNegationPdf) {
+    requested.add("pdf");
+  }
+  if (/\b(codes?|subject\s+codes?|course\s+codes?)\b/.test(q)) {
+    requested.add("codes");
+  }
+  if (/\b(titles?|names?)\b/.test(q)) {
+    requested.add("titles");
+  }
+
+  let verbosity: OutputConstraints["verbosity"] = "default";
+  if (
+    /\b(short\s+answer|brief(?:ly)?|concise(?:ly)?|quick\s+answer|in\s+short|one\s+line)\b/.test(q)
+  ) {
+    verbosity = "short";
+  } else if (
+    /\b(detailed|detail|complete|full\s+explanation|explain\s+in\s+detail|comprehensive)\b/.test(q)
+  ) {
+    verbosity = "detailed";
+  }
+
+  // If "credits only" (without asking for L/T/P), explicitly exclude L/T/P on tabular/subject outputs
+  if (
+    onlyFlag &&
+    /\bcredits?\s+(?:only|just)\b|\b(?:only|just)\s+(?:the\s+)?credits?\b/.test(q) &&
+    !requested.has("ltp")
+  ) {
+    excluded.add("ltp");
+    excluded.add("units");
+    excluded.add("outcomes");
+    excluded.add("pdf");
+  }
+  if (
+    onlyFlag &&
+    /\b(?:l\s*[/-]\s*t\s*[/-]\s*p|ltp|periods?)\s+(?:only|just)\b|\b(?:only|just)\s+(?:the\s+)?(?:l\s*[/-]\s*t\s*[/-]\s*p|ltp|periods?)\b/.test(
+      q,
+    ) &&
+    !requested.has("credits")
+  ) {
+    excluded.add("credits");
+    excluded.add("units");
+    excluded.add("outcomes");
+    excluded.add("pdf");
+  }
+  if (
+    onlyFlag &&
+    /\b(?:only\s+labs?|labs?\s+only|only\s+laborator(?:y|ies)|only\s+practicals?)\b/.test(q)
+  ) {
+    excluded.add("theory");
+  }
+  if (onlyFlag && /\b(?:only\s+theory|theory\s+only)\b/.test(q)) {
+    excluded.add("labs");
+  }
+
+  return {
+    requestedFields: Array.from(requested),
+    excludedFields: Array.from(excluded),
+    verbosity,
+    onlyFlag,
+  };
 }
 
 function detectInstitutionalSubtopic(q: string): InstitutionalSubtopic {
@@ -980,6 +1163,7 @@ export function parseStructuredIntent(rawQuery: string): ParsedIntent {
   );
   const calculatorCue = detectCalculatorCue(q);
   const institutionalSubtopic = detectInstitutionalSubtopic(q);
+  const outputConstraints = parseOutputConstraints(rawQuery);
 
   const base: ParsedIntent = {
     intent: "institutional_info",
@@ -998,6 +1182,7 @@ export function parseStructuredIntent(rawQuery: string): ParsedIntent {
     ...(unitFollowupMode ? { unitFollowupMode } : {}),
     syllabusSection,
     subjectField,
+    outputConstraints,
     ...(ordinalRef ? { ordinalRef } : {}),
     ...(contextualSemOrdinal !== undefined ? { contextualSemOrdinal } : {}),
     ...(academicYear ? { academicYear } : {}),
@@ -1190,14 +1375,24 @@ export function parseStructuredIntent(rawQuery: string): ParsedIntent {
   }
 
   // 8. Regulation rule / clause QA (attendance, condonation, medical, SGPA, CGPA, promotion, credits, gap year, detention, etc.)
+  const isSemesterScopedLoad =
+    semSpec.semesterNumber !== undefined &&
+    /\b(subjects?|courses?|labs?|laborator(?:y|ies)|codes?|credit\s+load|total\s+credits?|total\s+(?:lecture|tutorial|practical|periods?|l\s*[/-]\s*t\s*[/-]\s*p))\b/.test(
+      q,
+    );
+  const isUiBrowseWhichPage =
+    /\bbrowse\b/.test(q) ||
+    /\bwhich\s+page\s+(?:can\s+i|to|shows?|lists?|has)\s+(?:browse|all)\b/.test(q);
   if (
-    /\b(regulation|regulations|regs?|attendance|condonation|condoned|medical\s+(?:reason|ground)|shortage|detention|detained|sgpa|cgpa|grading|grade\s+point|promotion|promot(?:ed|ion)|minimum\s+credits?|total\s+credits?|required\s+credits?|credits?\s+(?:are\s+)?required|degree\s+credits?|credits?\s+to\s+graduate|credit\s+transfer|gap\s+year|pass(?:ing)?\s+marks?|malpractice|honors|minor\s+degree|readmission|supplementary\s+rule)\b/.test(
+    /\b(regulation|regulations|regs?|attendance|condonation|condoned|medical\s+(?:reason|ground)|shortage|detention|detained|sgpa|cgpa|grading|grade\s+point|promotion|promot(?:ed|ion)|minimum\s+credits?|total\s+credits?|required\s+credits?|credit\s+requirement|credits?\s+(?:are\s+)?required|degree\s+credits?|credits?\s+to\s+graduate|credit\s+transfer|gap\s+year|pass(?:ing)?\s+marks?|malpractice|honou?rs?|minor\s+degree|readmission|supplementary|semester[\s-]*end\s+exam(?:ination)?|internal\s+assessment|internal\s+(?:and\s+external\s+)?marks?|external\s+exam(?:ination)?|sessional\s+marks?|mid[\s-]*exam(?:ination)?s?|assignment|quiz(?:zes)?|weightage|course\s+registration|course\s+withdrawal|elective\s+registration|rounding|decimal|lateral[\s-]*entry|internship|project\s+evaluation)\b/.test(
       q,
     ) &&
-    !/\b(browse|which\s+page)\b/.test(q) &&
+    !isUiBrowseWhichPage &&
+    !isSemesterScopedLoad &&
     !(
-      semSpec.semesterNumber !== undefined &&
-      /\b(subjects?|courses?|labs?|laborator(?:y|ies)|codes?)\b/.test(q)
+      (outputConstraints.requestedFields.includes("units") ||
+        outputConstraints.requestedFields.includes("outcomes")) &&
+      hasSubjectCodeToken
     )
   ) {
     return { ...base, intent: "regulation_qa", contextDomainHint: "regulation" };
@@ -1209,10 +1404,23 @@ export function parseStructuredIntent(rawQuery: string): ParsedIntent {
     /\b(csbs|csd|csm|cso|cse|cs|aids|ai|qtc|ece|eee|it|mech|mechanical|ce|civil|chemical|chem|che|mba|mca|bba)\b/.test(
       q.replace(/\b(give|show|tell|get|find|send|fetch|list|bring|help|let)\s+me\b/g, "$1 __"),
     ) || /\b(?:r\s*-?\s*\d{2}\s+)me\b/.test(q);
+  const isRegRegistrationClause =
+    /\b(course\s+registration|course\s+withdrawal|elective\s+registration|credit\s+requirement|honou?rs?\s+registration)\b/.test(
+      q,
+    ) && semSpec.semesterNumber === undefined;
   const asksSemCatalogueWords =
+    !isRegRegistrationClause &&
     /\b(subjects?|labs?|laborator(?:y|ies)|practicals?|subject\s+codes?|course\s+codes?|course\s+list|courses?|papers?|theory\s+subjects?)\b/.test(
       q,
     );
+  const isSemTotalLoad =
+    semSpec.semesterNumber !== undefined &&
+    (hasRegToken || hasBranchToken) &&
+    (outputConstraints.requestedFields.includes("total_ltp") ||
+      outputConstraints.requestedFields.includes("total_credits") ||
+      /\b(total\s+(?:credit|credits|lecture|tutorial|practical|periods?|l\s*[/-]\s*t\s*[/-]\s*p)|credit\s+load)\b/.test(
+        q,
+      ));
   const isCoursesOfferedInfo =
     /\b(courses?\s+offered|what\s+courses|which\s+(?:undergraduate|ug|pg|b\.?tech)?\s*(?:courses|departments|branches)|list\s+of\s+departments)\b/.test(
       q,
@@ -1250,6 +1458,7 @@ export function parseStructuredIntent(rawQuery: string): ParsedIntent {
     !isFacilityLabsInfo &&
     !isSingleDocLookupPhrase &&
     (isBareRegBranch ||
+      isSemTotalLoad ||
       (asksSemCatalogueWords &&
         (semSpec.semesterNumber !== undefined ||
           semSpec.invalidSemesterNumber !== undefined ||

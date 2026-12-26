@@ -10,7 +10,7 @@ import type {
   SemesterCourseEntry,
   StructuredSyllabus,
 } from "./riva-data";
-import { normalizeTypos, type ParsedIntent } from "./riva-intent-v4";
+import { normalizeTypos, type OutputConstraints, type ParsedIntent } from "./riva-intent-v4";
 import {
   detectSourceConflicts,
   enrichRegulationBooklet,
@@ -25,17 +25,67 @@ import { detectBranch, normalizeRegulation } from "./riva-retrieval";
 import { safeExternalUrl } from "./riva-security";
 
 const REG_SYNONYMS: Record<string, string[]> = {
-  attendance: ["attendance", "aggregate", "present", "shortage", "eligible", "condonation"],
-  condonation: ["condonation", "condoned", "shortage", "medical", "65%", "10%", "principal"],
-  medical: ["medical", "genuine", "condonation", "65%", "10%", "grounds", "shortage"],
+  attendance: ["attendance", "aggregate", "present", "shortage", "eligible", "condonation", "75%"],
+  condonation: [
+    "condonation",
+    "condoned",
+    "shortage",
+    "medical",
+    "65%",
+    "10%",
+    "principal",
+    "ill health",
+  ],
+  medical: ["medical", "genuine", "condonation", "65%", "10%", "grounds", "shortage", "ill health"],
   sgpa: ["sgpa", "semester grade point", "grade point", "weighted", "formula", "ci", "gi"],
   cgpa: ["cgpa", "cumulative grade point", "percentage", "conversion", "formula", "equivalent"],
   grading: ["grade", "grading", "letter grade", "outstanding", "grade point", "credits"],
+  grade: ["grade", "grading", "letter grade", "grade point", "sgpa", "cgpa"],
   promotion: ["promotion", "promoted", "detained", "detention", "credits", "eligible", "next year"],
-  credit: ["credit", "credits", "minimum credits", "degree", "award", "b.tech"],
+  detention: [
+    "detention",
+    "detained",
+    "shortage",
+    "attendance",
+    "readmission",
+    "re-admitted",
+    "credits",
+  ],
+  detained: ["detention", "detained", "shortage", "attendance", "readmission", "re-admitted"],
+  readmission: ["readmission", "re-admitted", "re-admission", "detained", "rejoin", "break"],
+  credit: ["credit", "credits", "minimum credits", "degree", "award", "register and secure"],
   gap: ["gap year", "break", "rejoin", "readmission"],
   malpractice: ["malpractice", "punishment", "unfair means", "disqualif"],
   passing: ["pass", "passing", "minimum marks", "sessional", "external", "end exam"],
+  internal: ["internal", "sessional", "continuous", "cie", "cia", "mid", "40", "30"],
+  external: ["external", "semester end", "see", "end examination", "60", "70"],
+  sessional: ["sessional", "internal", "continuous", "cie", "mid", "assignment", "attendance"],
+  cie: ["cie", "cia", "sessional", "internal", "continuous", "mid"],
+  mid: ["mid", "midterm", "mid-term", "sessional", "assignment", "quiz"],
+  assignment: ["assignment", "quiz", "objective", "mid", "sessional", "tutorial", "continuous"],
+  quiz: ["quiz", "assignment", "objective", "mid", "sessional", "continuous"],
+  weightage: ["weightage", "marks", "distribution", "sessional", "evaluated", "percent"],
+  supplementary: [
+    "supplementary",
+    "re-register",
+    "failed",
+    "backlog",
+    "unsatisfactory",
+    "grade 'f'",
+    "grade 'u'",
+  ],
+  semester: ["semester end", "end examination", "see", "supplementary", "eligible"],
+  registration: ["register", "registration", "moocs", "elective", "honors", "minor", "enrolled"],
+  withdrawal: ["withdraw", "withdrawal", "cancelled", "drop", "discontinue", "grade 'w'"],
+  elective: ["elective", "open elective", "professional elective", "moocs", "credit transfer"],
+  rounding: ["round", "rounded", "rounding", "decimal", "fraction", "nearest", "two decimal"],
+  decimal: ["decimal", "round", "rounded", "rounding", "two decimal", "fraction"],
+  internship: ["internship", "summer internship", "industry", "project", "report", "seminar"],
+  project: ["project", "supervisor", "seminar", "report", "viva", "dissertation"],
+  lateral: ["lateral", "lateral entry", "diploma", "120", "160"],
+  honors: ["honors", "honours", "minor", "additional credits", "cgpa"],
+  honours: ["honors", "honours", "minor", "additional credits", "cgpa"],
+  minor: ["minor", "honors", "honours", "additional credits", "cgpa"],
 };
 
 function expandRegQueryTerms(q: string): string[] {
@@ -731,10 +781,92 @@ export function answerRegulationClause(
   const safePdf = safeExternalUrl(book.url);
   const safeSrc = safeExternalUrl(book.src);
   const ql = normalizeTypos(query.toLowerCase());
+  const isPgBook = book.prog === "MBA" || book.prog === "MCA" || book.prog === "MTECH";
+  const asksPgExcludedUgRule =
+    isPgBook && /\b(lateral[\s-]*entry|honou?rs?(?:\s+degree)?|minor\s+degree)\b/.test(ql);
+  if (asksPgExcludedUgRule) {
+    const featureLabel = /\blateral/i.test(ql)
+      ? "lateral-entry admission"
+      : "Honors / Minor degree";
+    const lines = [
+      `📘 ${book.title}`,
+      `Identifiers: ${book.reg} · ${book.prog} · Regulation · Verified Official PDF`,
+      "",
+      `Honest Note: ${featureLabel} provisions apply to B.Tech (UG) programmes and are not applicable under ${book.reg} ${book.prog} (PG) regulations.`,
+      ...(!book.hasPageMarkers
+        ? [
+            "",
+            `Note: Page references are unavailable in extracted text for ${book.reg} ${book.prog} (page_reference_unavailable_in_extracted_text).`,
+          ]
+        : []),
+    ];
+    return {
+      status: "ready" as const,
+      answer: lines.join("\n"),
+      answerFound: true,
+      documentMatched: true,
+      sourceLabel: `⬇️ Official ${book.reg} ${book.prog} Regulations PDF`,
+      sourceUrl: safePdf,
+      pdfUrl: safePdf,
+      source: {
+        id: book.id,
+        title: book.title,
+        category: "regulations",
+        documentType: "Regulation",
+        department: book.prog === "MTECH" ? "INSTITUTIONAL" : book.prog,
+        regulation: book.reg,
+        subjectCode: "",
+        year: "",
+        format: "pdf",
+        verificationStatus: "verified_official",
+        publicationDate: "",
+        pdfUrl: safePdf,
+        sourcePage: safeSrc,
+      },
+      provenance: [
+        {
+          sourceId: book.id,
+          dataset: "regulations_clauses" as const,
+          title: book.title,
+          identity: {
+            regulation: book.reg,
+            programme: book.prog,
+            department: book.prog === "MTECH" ? "INSTITUTIONAL" : book.prog,
+            subjectCode: "",
+            documentType: "Regulation",
+          },
+          verificationStatus: "verified_official" as const,
+          ...(safePdf ? { pdfUrl: safePdf } : {}),
+          ...(safeSrc ? { sourcePage: safeSrc } : {}),
+        },
+      ],
+      conflicts: [],
+      reason: "regulation_pg_ug_only_rule_not_applicable",
+      confidence: 0.96,
+    };
+  }
+
   const isSpecificRuleQ =
-    /\b(attendance|condon|medical|shortage|sgpa|cgpa|grade|grading|promot|detain|credit|gap|malpractice|pass|revaluat|minimum|percentage|how\s+many|can\s+i|eligible|what\s+is|rule)\b/.test(
+    /\b(attendance|condon|medical|shortage|sgpa|cgpa|grade|grading|promot|detain|detention|readmi|credit|gap|malpractice|pass|revaluat|minimum|percentage|how\s+many|can\s+i|eligible|what\s+is|rule|internal|external|sessional|cie|mid|assignment|quiz|weightage|supplementary|semester[\s-]*end|registration|withdraw|elective|round|decimal|internship|project|lateral|honou?rs?|minor|which\s+page)\b/.test(
       ql,
     );
+  const asksWhichPage = /\bwhich\s+page\b|\bpage\s+number\b/.test(ql);
+  const isDegreeTotalQ =
+    /\b(total|graduation|graduate|degree|completing|award\s+of|register\s+and\s+secure|required)\b/.test(
+      ql,
+    ) &&
+    /\bcredits?\b/.test(ql) &&
+    !/\bmoocs?\b|\bhonou?rs?\b|\bminor\b|\bpromot/i.test(ql);
+  const isMarksSplitQ =
+    /\b(internal|external|sessional|cie|cia|mid[\s-]*exam|midterm|assignment|quiz|40\s*\/?\s*60|30\s*\/?\s*70|marks?\s+(?:calculation|split|distribution|breakdown)|weightage)\b/.test(
+      ql,
+    );
+  const isAttendanceQ = /\b(attendance|condon|medical|shortage|75%|65%)\b/.test(ql);
+  const isDetentionQ = /\b(detain|detention|readmi|break\s+of\s+study)\b/.test(ql);
+  const isSuppQ = /\b(supplementary|backlog|failed|re-register)\b/.test(ql);
+  const isRoundingQ = /\b(round|rounding|decimal|fraction)\b/.test(ql);
+  const isRegWithdrawQ =
+    /\b(course\s+registration|course\s+withdrawal|elective\s+registration|withdraw)\b/.test(ql);
 
   // Rank verbatim clauses strictly from this exact regulation booklet (with rejoined 9.25 formulas)!
   const qTerms = expandRegQueryTerms(ql);
@@ -747,18 +879,56 @@ export function answerRegulationClause(
           s += t.includes("%") || /^\d+$/.test(t) ? 4 : t.length >= 6 ? 3 : 2;
         }
       }
-      // Extra boost when query explicitly asks about medical/condonation and clause matches both!
-      if (/\b(medical|condon|shortage)\b/.test(ql) && /condonation|medical|65%/.test(tl)) s += 8;
+      if (/\b(medical|condon|shortage)\b/.test(ql) && /condonation|medical|ill health|65%/.test(tl))
+        s += 10;
+      if (isAttendanceQ && /75%|eligible/.test(tl)) s += 8;
+      if (/\b(sgpa|cgpa|percentage|conversion)\b/.test(ql) && /sgpa|cgpa/.test(tl)) s += 8;
+      if (/\b(promotion|promoted)\b/.test(ql) && /promotion|promoted/.test(tl)) s += 8;
+      if (isDegreeTotalQ) {
+        if (
+          /register\s+and\s+secure\s+\d+|bachelor\s+of\s+(?:science|technology)|total\s+(?:number\s+of\s+)?credits|\b(160|189|218|120|142|102|95|87|82|74|68)\s*,?\s*credits?/i.test(
+            tl,
+          )
+        ) {
+          s += 18;
+        }
+        if (/\bmoocs?\b/.test(tl) && !/register\s+and\s+secure/i.test(tl)) {
+          s -= 10;
+        }
+        if (/^(13\.2|13\.4|4\.3)/.test(c.clause) && !/register\s+and\s+secure/i.test(tl)) {
+          s -= 8;
+        }
+      }
+      if (isMarksSplitQ) {
+        if (
+          /(?:40|30)\s+sessional\s+marks|distribution\s+of\s+marks|continuous\s+assessments?|two\s+mid\s*term|sessional\s+marks\s+.*end\s+exam|continuous\s+internal\s+assessment|cia.*see/i.test(
+            tl,
+          )
+        ) {
+          s += 14;
+        }
+        if (
+          /\b(assignment|quiz)\b/.test(ql) &&
+          /\b(assignment|quiz|objective|tutorial)\b/.test(tl)
+        ) {
+          s += 10;
+        }
+      }
+      if (isDetentionQ && /\b(detain|detention|re-?admi)/i.test(tl)) s += 12;
       if (
-        /\b(minimum\s+attendance|eligible.*exam|attendance\s+required)\b/.test(ql) &&
-        /75%|eligible/.test(tl)
+        isSuppQ &&
+        /\b(supplementary|unsatisfactory|re-?register|failed|grade\s*['"]?[fuw])/i.test(tl)
       )
-        s += 6;
-      if (/\b(sgpa|cgpa|percentage|conversion)\b/.test(ql) && /sgpa|cgpa/.test(tl)) s += 6;
-      if (/\b(promotion|promoted)\b/.test(ql) && /promotion|promoted/.test(tl)) s += 6;
+        s += 12;
+      if (isRoundingQ && /\b(round|rounded|rounding|decimal|nearest)\b/i.test(tl)) s += 10;
+      if (
+        isRegWithdrawQ &&
+        /\b(register\s+for|registration|withdraw|cancelled|elective)\b/i.test(tl)
+      )
+        s += 9;
       return { c, s };
     })
-    .filter((x) => x.s >= 4)
+    .filter((x) => x.s >= 3)
     .sort((a, b) => b.s - a.s);
 
   const lines = [
@@ -769,19 +939,46 @@ export function answerRegulationClause(
   let pickedClauses: EnrichedRegulationClause[] = [];
 
   if (isSpecificRuleQ && scoredClauses.length > 0) {
-    // Include up to 2–3 highest-matching verbatim clauses (always including Clause 7.1 alongside 7.3 for attendance/medical questions!)
     const picked = scoredClauses.slice(0, 3).map((x) => x.c);
-    if (/\battendance|medical|condon\b/.test(ql)) {
-      const c71 = book.clauses.find((c) => c.clause === "7.1");
-      if (c71 && !picked.some((p) => p.clause === "7.1")) picked.unshift(c71);
-      const c73 = book.clauses.find((c) => c.clause === "7.3");
-      if (
-        c73 &&
-        /\b(medical|condon|below\s*75|shortage)\b/.test(ql) &&
-        !picked.some((p) => p.clause === "7.3")
-      ) {
-        picked.splice(1, 0, c73);
+    // Guarantee exact primary attendance & condonation clauses across ALL 17 booklets!
+    if (isAttendanceQ) {
+      const attClauseNums = ["7.1", "8.1", "6.1", "5.1"];
+      const condClauseNums = ["7.3", "8.3", "6.2", "5.2", "8.2"];
+      const cMain = attClauseNums
+        .map((n) => book.clauses.find((c) => c.clause === n))
+        .find((c) => c && /75%|attendance/i.test(c.text));
+      if (cMain && !picked.some((p) => p.clause === cMain.clause)) picked.unshift(cMain);
+      if (/\b(medical|condon|below\s*75|shortage|which\s+page)\b/.test(ql)) {
+        const cCond = condClauseNums
+          .map((n) => book.clauses.find((c) => c.clause === n))
+          .find((c) => c && /condon|65%|10%|ill\s+health|medical/i.test(c.text));
+        if (cCond && !picked.some((p) => p.clause === cCond.clause)) picked.splice(1, 0, cCond);
       }
+    }
+    // Guarantee degree-total credit clause (Cl. 5.1 / 4.1 / 11.0 / 23.4)
+    if (isDegreeTotalQ) {
+      const cTot =
+        book.clauses.find(
+          (c) =>
+            /^(4\.1|5\.1|11\.0)$/.test(c.clause) &&
+            /register\s+and\s+secure|\b(160|189|218|120|142|102|95|87|82|74|68)\b/i.test(c.text),
+        ) ??
+        book.clauses.find(
+          (c) =>
+            c.clause === "23.4" || /register\s+and\s+secure\s+\d+\s*,?\s*credits?/i.test(c.text),
+        );
+      if (cTot && !picked.some((p) => p.clause === cTot.clause)) picked.unshift(cTot);
+    }
+    // Guarantee CIE/SEE marks split clause (R26/R24 Cl.10.3, R20/R18/R16 Cl.6.1/6.2, R12 Cl.5.0/5.1, PG Cl.7.4/8.3)
+    if (isMarksSplitQ) {
+      const cMarks = book.clauses.find(
+        (c) =>
+          /^(10\.3|6\.1|6\.2|5\.0|5\.1|7\.4|8\.3)$/.test(c.clause) &&
+          /(?:40|30)\s+(?:sessional\s+)?marks|distribution\s+of\s+marks|continuous\s+internal|two\s+mid/i.test(
+            c.text,
+          ),
+      );
+      if (cMarks && !picked.some((p) => p.clause === cMarks.clause)) picked.unshift(cMarks);
     }
     // Surface both conflicting credit clauses (5.1 & 12.1) for R16 BTECH credit queries
     if (book.reg === "R16" && book.prog === "BTECH" && /\bcredits?\b/.test(ql)) {
@@ -791,11 +988,26 @@ export function answerRegulationClause(
       if (c121 && !picked.some((p) => p.clause === "12.1")) picked.splice(1, 0, c121);
     }
     pickedClauses = picked.slice(0, 3);
+    if (asksWhichPage) {
+      const pagesFound = Array.from(
+        new Set(pickedClauses.map((cl) => cl.pageRef).filter((x): x is string => Boolean(x))),
+      );
+      if (pagesFound.length > 0) {
+        lines.push(`Page Reference: ${pagesFound.join(", ")} (from extracted official PDF text)`);
+        lines.push("");
+      }
+    }
     lines.push("Verbatim rule from official regulation PDF:");
     for (const cl of pickedClauses) {
       const pgLabel = cl.pageRef ? ` (${cl.pageRef})` : "";
       lines.push(
-        `• Clause ${cl.clause}${pgLabel}: ${cl.text.slice(0, 480)}${cl.text.length > 480 ? "…" : ""}`,
+        `• Clause ${cl.clause}${pgLabel}: ${cl.text.slice(0, 700)}${cl.text.length > 700 ? "…" : ""}`,
+      );
+    }
+    if (isDegreeTotalQ && (book.reg === "R26" || book.reg === "R24") && book.prog === "BTECH") {
+      lines.push("");
+      lines.push(
+        `Verified Degree Credit Requirement (${book.reg} B.Tech): 160 credits for Regular B.Tech entry (120 credits for Lateral Entry; +20 additional credits for Honors / Minor degree; ref: ${book.reg} B.Tech Cl. 15.1, 23${book.reg === "R24" ? " & RIVA-DOC-00012 excerpt" : ""}). Note: the standalone 160-credit summary line is omitted from the extracted clause JSON; verify in the linked official PDF.`,
       );
     }
   } else {
@@ -965,6 +1177,11 @@ export function answerSyllabusStructured(
   }
 
   const section = intent.syllabusSection ?? "overview";
+  const constraints = intent.outputConstraints;
+  const wantsUnitsAndOutcomes = Boolean(
+    constraints?.requestedFields.includes("units") &&
+    constraints?.requestedFields.includes("outcomes"),
+  );
   const requestedUnit =
     opts.resolvedUnitLabel ||
     (intent.unitNumber === "LAST"
@@ -972,6 +1189,41 @@ export function answerSyllabusStructured(
       : intent.unitNumber
         ? `UNIT ${intent.unitNumber}`
         : undefined);
+
+  if (wantsUnitsAndOutcomes) {
+    if (s.units.length > 0) {
+      lines.push("Unit-wise Syllabus (from official syllabus PDF):");
+      for (const u of s.units) {
+        lines.push(`• ${u.unit}: ${u.heading}`);
+        if (u.topics) {
+          lines.push(`  ${u.topics.slice(0, 420)}${u.topics.length > 420 ? "…" : ""}`);
+        }
+      }
+    } else if (s.experiments) {
+      lines.push(
+        "Note: This official syllabus PDF uses an experiments/practical structure rather than Units I–V.",
+      );
+      lines.push("Experiments / Practical Topics:");
+      lines.push(s.experiments.slice(0, 900));
+    } else if (s.objectives) {
+      lines.push(
+        "Note: Detailed unit headings are not extracted separately in RIVA for this official syllabus PDF.",
+      );
+      lines.push(`Course Objectives: ${s.objectives.slice(0, 500)}`);
+    } else {
+      lines.push(
+        "Note: Detailed unit headings are not extracted separately in RIVA for this official syllabus PDF. Open the official PDF below for full content.",
+      );
+    }
+    lines.push("");
+    if (s.outcomes) {
+      lines.push("Course Outcomes:");
+      lines.push(s.outcomes);
+    } else {
+      lines.push("Course Outcomes: Not separately extracted in the repository for this PDF.");
+    }
+    return lines.join("\n");
+  }
 
   if (opts.simplify && requestedUnit) {
     const u = s.units.find((x) => x.unit === requestedUnit);
@@ -1176,16 +1428,71 @@ function formatSemCourseBullet(c: SemesterCourseEntry): string {
   return `- ${codeLabel} — ${c.title}`;
 }
 
-function formatSemCourseTable(courses: SemesterCourseEntry[]): string[] {
-  const rows = ["| Code | Subject Title | Periods/Week (L/T/P) | Credits |", "|---|---|---|---|"];
+function formatSemCourseTable(
+  courses: SemesterCourseEntry[],
+  cols: { showLtp: boolean; showCredits: boolean } = { showLtp: true, showCredits: true },
+): string[] {
+  const headers = ["Code", "Subject Title"];
+  if (cols.showLtp) headers.push("Periods/Week (L/T/P)");
+  if (cols.showCredits) headers.push("Credits");
+  const rows = [`| ${headers.join(" | ")} |`, `|${headers.map(() => "---").join("|")}|`];
   for (const c of courses) {
     const codeLabel = c.code ? c.code : "—";
-    const ltpLabel = c.ltp ? c.ltp : "—";
-    const credLabel = c.credits ? c.credits : "—";
     const safeTitle = c.title.replace(/\|/g, "/");
-    rows.push(`| ${codeLabel} | ${safeTitle} | ${ltpLabel} | ${credLabel} |`);
+    const cells = [codeLabel, safeTitle];
+    if (cols.showLtp) cells.push(c.ltp ? c.ltp : "—");
+    if (cols.showCredits) cells.push(c.credits ? c.credits : "—");
+    rows.push(`| ${cells.join(" | ")} |`);
   }
   return rows;
+}
+
+function computeSemesterTotals(courses: SemesterCourseEntry[]) {
+  let sumL = 0;
+  let sumT = 0;
+  let sumP = 0;
+  let ltpCount = 0;
+  const missingLtp: string[] = [];
+
+  let sumCredits = 0;
+  let creditsCount = 0;
+  let zeroCreditCourses = 0;
+  const missingCredits: string[] = [];
+
+  for (const c of courses) {
+    const label = c.code || c.title;
+    const m = c.ltp?.trim().match(/^(\d+)\/(\d+)\/(\d+)$/);
+    if (m?.[1] && m[2] && m[3]) {
+      sumL += Number(m[1]);
+      sumT += Number(m[2]);
+      sumP += Number(m[3]);
+      ltpCount++;
+    } else {
+      missingLtp.push(label);
+    }
+
+    const cr = c.credits?.trim();
+    if (cr && /^\d+(?:\.\d+)?$/.test(cr)) {
+      const val = Number(cr);
+      sumCredits += val;
+      if (val === 0) zeroCreditCourses++;
+      creditsCount++;
+    } else {
+      missingCredits.push(label);
+    }
+  }
+  return {
+    sumL,
+    sumT,
+    sumP,
+    totalPeriods: sumL + sumT + sumP,
+    ltpCount,
+    missingLtp,
+    sumCredits: Math.round(sumCredits * 100) / 100,
+    creditsCount,
+    zeroCreditCourses,
+    missingCredits,
+  };
 }
 
 function sortSectionCourses(list: SemesterCourseEntry[]): SemesterCourseEntry[] {
@@ -1500,11 +1807,27 @@ export function answerSemesterCatalogue(
   multipleBranches: string[],
   explicitProg: string,
   allEntries: SemesterCourseEntry[],
-  opts: { scopeOverride?: "labs" | "both" | "theory_only" | "subjects"; note?: string } = {},
+  opts: {
+    scopeOverride?: "labs" | "both" | "theory_only" | "subjects";
+    note?: string;
+    constraints?: OutputConstraints | undefined;
+  } = {},
 ) {
   const sem = intent.semesterNumber;
-  const scope = opts.scopeOverride ?? intent.semesterScope ?? "both";
-  // Final Repair.3: complete academic table (Code | Title | L/T/P | Credits) is mandatory by default!
+  const constraints = opts.constraints ?? intent.outputConstraints;
+  const exclLtp = Boolean(constraints?.excludedFields.includes("ltp"));
+  const exclCredits = Boolean(constraints?.excludedFields.includes("credits"));
+  const exclTheory = Boolean(constraints?.excludedFields.includes("theory"));
+  const exclLabs = Boolean(constraints?.excludedFields.includes("labs"));
+  const wantsTotalLtp = Boolean(constraints?.requestedFields.includes("total_ltp"));
+  const wantsTotalCredits = Boolean(constraints?.requestedFields.includes("total_credits"));
+  const isShort = constraints?.verbosity === "short";
+  const showLtp = !exclLtp;
+  const showCredits = !exclCredits;
+
+  let scope = opts.scopeOverride ?? intent.semesterScope ?? "both";
+  if (exclTheory && !exclLabs && scope === "both") scope = "labs";
+  if (exclLabs && !exclTheory && scope === "both") scope = "theory_only";
   const showTable = true;
 
   if (multipleBranches.length >= 2) {
@@ -1635,11 +1958,77 @@ export function answerSemesterCatalogue(
 
   const renderSection = (heading: string, list: SemesterCourseEntry[]) => {
     lines.push(heading);
-    if (showTable) lines.push(...formatSemCourseTable(list));
+    if (showTable) lines.push(...formatSemCourseTable(list, { showLtp, showCredits }));
     else for (const c of list) lines.push(formatSemCourseBullet(c));
   };
 
   const lines: string[] = [headerLabel, ...(opts.note ? [opts.note] : []), ""];
+
+  // Computed Semester Totals (total_ltp / total_credits) derived strictly from official scheme rows
+  if (wantsTotalLtp || wantsTotalCredits) {
+    const scopeCourses =
+      scope === "labs" ? labs : scope === "theory_only" ? theory : [...theory, ...labs];
+    const totals = computeSemesterTotals(scopeCourses);
+    if (wantsTotalLtp) {
+      lines.push("Total Weekly Periods (L/T/P):");
+      lines.push(`- Lecture (L): ${totals.sumL}`);
+      lines.push(`- Tutorial (T): ${totals.sumT}`);
+      lines.push(`- Practical (P): ${totals.sumP}`);
+      lines.push(
+        `- Total Periods/Week: ${totals.totalPeriods} (across ${totals.ltpCount} course${totals.ltpCount === 1 ? "" : "s"} with listed L/T/P)`,
+      );
+      if (totals.missingLtp.length > 0) {
+        lines.push(
+          `Note: ${totals.missingLtp.length} course(s) omit L/T/P in the official scheme table (${totals.missingLtp.join(", ")}).`,
+        );
+      }
+      lines.push("");
+    }
+    if (wantsTotalCredits) {
+      lines.push("Total Semester Credit Load:");
+      lines.push(
+        `- Total Credits: ${totals.sumCredits} (across ${totals.creditsCount} course${totals.creditsCount === 1 ? "" : "s"}${totals.zeroCreditCourses > 0 ? `, including ${totals.zeroCreditCourses} mandatory 0-credit course(s)` : ""})`,
+      );
+      if (totals.missingCredits.length > 0) {
+        lines.push(
+          `Note: ${totals.missingCredits.length} course(s) omit credits in the official scheme table (${totals.missingCredits.join(", ")}).`,
+        );
+      }
+      lines.push("");
+    }
+    if (isShort) {
+      return {
+        status: "ready" as const,
+        answer: lines.join("\n").trim(),
+        answerFound: true,
+        documentMatched: true,
+        sourceLabel: `Official ${reg} ${progLabel}${branch} Scheme & Syllabus`,
+        sourceUrl: srcPage,
+        source: {
+          id: `SEM-${reg}-${targetProg}-${branch}-S${sem}`,
+          title: `${headerLabel} Official Scheme`,
+          category: "curriculum",
+          documentType: "Semester Scheme",
+          department: branch,
+          regulation: reg,
+          subjectCode: "",
+          year: "",
+          format: "html",
+          verificationStatus: "verified_official",
+          publicationDate: "",
+          pdfUrl: "",
+          sourcePage: srcPage,
+        },
+        reason:
+          wantsTotalLtp && wantsTotalCredits
+            ? "semester_totals_ltp_and_credits"
+            : wantsTotalLtp
+              ? "semester_total_ltp"
+              : "semester_total_credits",
+        confidence: 0.99,
+      };
+    }
+  }
 
   if (scope === "labs") {
     if (labs.length === 0) {
@@ -1708,7 +2097,14 @@ export function answerSemesterCatalogue(
       sourcePage: srcPage,
     },
     ...(opts.note ? { assumptions: [opts.note] } : {}),
-    reason: "semester_catalogue_matched",
+    reason:
+      wantsTotalLtp && wantsTotalCredits
+        ? "semester_totals_ltp_and_credits"
+        : wantsTotalLtp
+          ? "semester_total_ltp"
+          : wantsTotalCredits
+            ? "semester_total_credits"
+            : "semester_catalogue_matched",
     confidence: 0.99,
   };
 }
@@ -1760,7 +2156,22 @@ export function answerIndividualSubject(input: IndividualSubjectInput) {
   const { reg, codeKey, codeRaw, branch, prog, intent, isLabRequest, isTheoryRequest } = input;
   const field = intent.subjectField ?? "full_info";
   const section = intent.syllabusSection ?? "overview";
+  const constraints = intent.outputConstraints;
+  const wantsUnitsAndOutcomes = Boolean(
+    constraints?.requestedFields.includes("units") &&
+    constraints?.requestedFields.includes("outcomes"),
+  );
+  const onlyMetadataNoPdf = Boolean(
+    !intent.wantsPdf &&
+    (field === "credits" ||
+      field === "periods" ||
+      field === "credits_and_periods" ||
+      field === "semester" ||
+      field === "branch" ||
+      field === "title"),
+  );
   const isContentQuery =
+    wantsUnitsAndOutcomes ||
     Boolean(intent.unitFollowupMode) ||
     Boolean(input.resolvedUnitLabel) ||
     Boolean(intent.unitNumber) ||
@@ -2026,23 +2437,31 @@ export function answerIndividualSubject(input: IndividualSubjectInput) {
   }
 
   if (!isContentQuery && field === "credits") {
-    const lines = [
-      shortHeader,
-      identityLine,
-      ...(notes.length > 0 ? notes : []),
-      "",
-      `Credits: ${effCredits || "Unavailable in the official scheme table."}`,
-    ];
+    const isStrictOnly = Boolean(constraints?.onlyFlag || constraints?.verbosity === "short");
+    const lines = isStrictOnly
+      ? [
+          `${effCode} — ${effTitleRaw}`,
+          `Credits: ${effCredits || "Unavailable in the official scheme table."}`,
+        ]
+      : [
+          shortHeader,
+          identityLine,
+          ...(notes.length > 0 ? notes : []),
+          "",
+          `Credits: ${effCredits || "Unavailable in the official scheme table."}`,
+        ];
     return {
       status: "ready" as const,
       answer: lines.join("\n"),
       answerFound: true,
       documentMatched: true,
-      sourceLabel: effPdfUrl
-        ? `⬇️ Official PDF (${reg} ${effCode})`
-        : `Official ${reg} ${effDept} Scheme & Syllabus`,
-      sourceUrl: effPdfUrl || effSrcPage || "https://rvrjcce.ac.in/xacademicregulations.php",
-      ...(effPdfUrl ? { pdfUrl: effPdfUrl } : {}),
+      sourceLabel: onlyMetadataNoPdf
+        ? `Official ${reg} ${effDept} Scheme & Syllabus`
+        : effPdfUrl
+          ? `⬇️ Official PDF (${reg} ${effCode})`
+          : `Official ${reg} ${effDept} Scheme & Syllabus`,
+      sourceUrl: effSrcPage || "https://rvrjcce.ac.in/xacademicregulations.php",
+      ...(!onlyMetadataNoPdf && effPdfUrl ? { pdfUrl: effPdfUrl } : {}),
       source: sourceObj,
       ...(notes.length > 0 ? { assumptions: notes } : {}),
       reason: "subject_credits_matched",
@@ -2051,23 +2470,31 @@ export function answerIndividualSubject(input: IndividualSubjectInput) {
   }
 
   if (!isContentQuery && field === "periods") {
-    const lines = [
-      shortHeader,
-      identityLine,
-      ...(notes.length > 0 ? notes : []),
-      "",
-      `Periods/Week (L/T/P): ${effLtp ? formatLtpExplanation(effLtp) : "Unavailable in the official scheme table."}`,
-    ];
+    const isStrictOnly = Boolean(constraints?.onlyFlag || constraints?.verbosity === "short");
+    const lines = isStrictOnly
+      ? [
+          `${effCode} — ${effTitleRaw}`,
+          `Periods/Week (L/T/P): ${effLtp || "Unavailable in the official scheme table."}`,
+        ]
+      : [
+          shortHeader,
+          identityLine,
+          ...(notes.length > 0 ? notes : []),
+          "",
+          `Periods/Week (L/T/P): ${effLtp ? formatLtpExplanation(effLtp) : "Unavailable in the official scheme table."}`,
+        ];
     return {
       status: "ready" as const,
       answer: lines.join("\n"),
       answerFound: true,
       documentMatched: true,
-      sourceLabel: effPdfUrl
-        ? `⬇️ Official PDF (${reg} ${effCode})`
-        : `Official ${reg} ${effDept} Scheme & Syllabus`,
-      sourceUrl: effPdfUrl || effSrcPage || "https://rvrjcce.ac.in/xacademicregulations.php",
-      ...(effPdfUrl ? { pdfUrl: effPdfUrl } : {}),
+      sourceLabel: onlyMetadataNoPdf
+        ? `Official ${reg} ${effDept} Scheme & Syllabus`
+        : effPdfUrl
+          ? `⬇️ Official PDF (${reg} ${effCode})`
+          : `Official ${reg} ${effDept} Scheme & Syllabus`,
+      sourceUrl: effSrcPage || "https://rvrjcce.ac.in/xacademicregulations.php",
+      ...(!onlyMetadataNoPdf && effPdfUrl ? { pdfUrl: effPdfUrl } : {}),
       source: sourceObj,
       ...(notes.length > 0 ? { assumptions: notes } : {}),
       reason: "subject_periods_matched",

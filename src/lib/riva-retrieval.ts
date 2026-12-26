@@ -922,16 +922,37 @@ export function runStrictAcademicRetrieval(
   // ---------- 5. Missing Academic Identifiers Gate ("R24 syllabus", "DAA syllabus", "syllabus") ----------
   if (docType === "syllabus" || docType === "lab_syllabus" || docType === "theory_syllabus" || docType === "question_bank" || docType === "curriculum") {
     // Check if regulation is given without subject code
+    const effBranch =
+      branch || (/\bcs\b/i.test(resolvedQuery) && codes.length === 0 ? "CSE" : "");
+    const stopTokens = new Set([
+      "r26", "r25", "r24", "r23", "r22", "r21", "r20", "r18", "r17", "r16", "r12", "r",
+      "syllabus", "syllabi", "lab", "labs", "laboratory", "theory", "pdf", "pdfs",
+      "question", "bank", "model", "paper", "give", "show", "me", "the", "for", "of",
+      "in", "need", "want", "find", "download", "get", "document", "docs", "doc", "file",
+      "course", "courses", "subject", "subjects", "scheme", "curriculum", "all", "list",
+      "do", "does", "did", "you", "your", "know", "have", "has", "had", "can", "could",
+      "will", "would", "should", "may", "might", "is", "are", "was", "were", "be", "been",
+      "there", "any", "some", "about", "tell", "please", "pls", "plz", "hi", "hello", "hey",
+      "i", "am", "my", "we", "our", "available", "details", "detail", "info", "information",
+      "codes", "code", "branch", "dept", "department", "sem", "semester", "please", "check",
+      "cse", "ece", "eee", "it", "me", "ce", "ai", "aids", "csm", "csd", "cso", "csbs",
+      "chemical", "qtc", "mca", "mba", "bba", "btech", "mtech", "ug", "pg",
+      ...(effBranch === "CSE" ? ["cs"] : []),
+    ]);
     const qTokens = resolvedQuery
       .toLowerCase()
       .replace(/[^a-z0-9\s]/g, " ")
       .split(/\s+/)
-      .filter((w) => w.length > 0 && !["r26", "r25", "r24", "r23", "r22", "r21", "r20", "r18", "r17", "r16", "r12", "r", "syllabus", "syllabi", "lab", "laboratory", "theory", "pdf", "question", "bank", "model", "paper", "give", "show", "me", "the", "for", "of", "in", "need", "want", "find", "download", "get", "document", "course", "subject", "scheme", "curriculum", "cse", "ece", "eee", "it", "me", "ce", "ai", "aids", "csm", "csd", "cso", "csbs", "chemical", "qtc", "mca", "mba", "bba"].includes(w));
+      .filter((w) => w.length > 0 && !stopTokens.has(w));
 
     const hasAbbrevOnly = qTokens.length === 1 && SUBJECT_ABBREVIATIONS.includes(qTokens[0] ?? "");
 
     if (reg && qTokens.length === 0) {
-      const prompt = `Which subject code and department do you need for ${reg} ${formatDocTypeLabel(docType)}? (For example: "${reg} CS215 syllabus".)`;
+      const scopeLabel = effBranch ? `${reg} ${effBranch}` : reg;
+      const exampleCode = effBranch === "ECE" ? "EC221" : "CS221";
+      const prompt = effBranch
+        ? `Which subject code or semester do you need for ${scopeLabel} ${formatDocTypeLabel(docType)}? For example: "${reg} ${effBranch} 4th sem subjects" or "${reg} ${exampleCode} syllabus".`
+        : `Which subject code and department do you need for ${reg} ${formatDocTypeLabel(docType)}? (For example: "${reg} CS221 syllabus" or "${reg} CSE 4th sem subjects".)`;
       return baseResult(resolvedQuery, {
         status: "clarification_needed",
         clarification: prompt,

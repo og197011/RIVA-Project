@@ -1,21 +1,50 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
+  Bookmark,
   Bot,
   Calendar,
   Check,
   ChevronDown,
   ChevronUp,
   Copy,
+  Download,
   ExternalLink,
   FileText,
+  Flag,
+  History,
   RotateCcw,
   Send,
   ShieldCheck,
   Sparkles,
   Table2,
+  Trash2,
   X,
 } from "lucide-react";
+import { FeedbackDialog } from "@/components/riva/FeedbackDialog";
+import {
+  clearBookmarkedPdfs,
+  clearFeedbackReports,
+  clearHistory,
+  clearSavedAnswers,
+  exportFeedbackReportsJson,
+  loadBookmarkedPdfs,
+  loadFeedbackReports,
+  loadHistory,
+  loadSavedAnswers,
+  recordHistoryEntry,
+  removeBookmarkedPdf,
+  removeFeedbackReport,
+  removeHistoryEntry,
+  removeSavedAnswer,
+  toggleBookmarkedPdf,
+  toggleSavedAnswer,
+  type BookmarkedPdfEntry,
+  type FeedbackReport,
+  type HistoryEntry,
+  type SavedAnswerEntry,
+  type StoredSourceMeta,
+} from "@/lib/riva-client-storage";
 
 const STORAGE_KEY = "riva_chat_v44";
 
@@ -84,7 +113,9 @@ export type ChatMessage = {
   id: string;
   role: "user" | "assistant";
   text: string;
+  questionText?: string | undefined;
   status?: string | undefined;
+  reason?: string | undefined;
   sourceLabel?: string | undefined;
   sourceUrl?: string | undefined;
   pdfUrl?: string | undefined;
@@ -351,10 +382,17 @@ export function RivaAssistant({
   const [busy, setBusy] = useState(false);
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [drawerTab, setDrawerTab] = useState<"recent" | "saved" | "pdfs" | "reports">("recent");
+  const [historyItems, setHistoryItems] = useState<HistoryEntry[]>([]);
+  const [savedAnswers, setSavedAnswers] = useState<SavedAnswerEntry[]>([]);
+  const [bookmarkedPdfs, setBookmarkedPdfs] = useState<BookmarkedPdfEntry[]>([]);
+  const [feedbackReports, setFeedbackReports] = useState<FeedbackReport[]>([]);
+  const [reportTarget, setReportTarget] = useState<ChatMessage | null>(null);
   const bodyRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
 
-  // Hydrate conversation + contextEnvelope from sessionStorage on client mount
+  // Hydrate conversation + contextEnvelope (sessionStorage) & privacy-safe History/Saved/Bookmarks/Reports (localStorage)
   useEffect(() => {
     if (typeof window === "undefined") return;
     try {
@@ -373,9 +411,12 @@ export function RivaAssistant({
       }
     } catch {
       // Ignore corrupt sessionStorage
-    } finally {
-      setHydrated(true);
     }
+    setHistoryItems(loadHistory());
+    setSavedAnswers(loadSavedAnswers());
+    setBookmarkedPdfs(loadBookmarkedPdfs());
+    setFeedbackReports(loadFeedbackReports());
+    setHydrated(true);
   }, []);
 
   // Persist messages + contextEnvelope to sessionStorage
@@ -505,8 +546,10 @@ export function RivaAssistant({
         const botMsg: ChatMessage = {
           id: `a-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
           role: "assistant",
+          questionText: q,
           text: typeof data["answer"] === "string" ? data["answer"] : "No answer returned.",
           ...(typeof data["status"] === "string" ? { status: data["status"] } : {}),
+          ...(typeof data["reason"] === "string" ? { reason: data["reason"] } : {}),
           ...(typeof data["sourceLabel"] === "string" ? { sourceLabel: data["sourceLabel"] } : {}),
           ...(typeof data["sourceUrl"] === "string" ? { sourceUrl: data["sourceUrl"] } : {}),
           ...(typeof data["pdfUrl"] === "string" ? { pdfUrl: data["pdfUrl"] } : {}),
@@ -540,6 +583,32 @@ export function RivaAssistant({
             : {}),
         };
         setMessages((prev) => [...prev, botMsg]);
+        if (botMsg.reason !== "conversation_reset" && botMsg.reason !== "small_talk") {
+          const srcMeta: StoredSourceMeta | undefined = botMsg.source
+            ? {
+                id: botMsg.source.id,
+                title: botMsg.source.title,
+                regulation: botMsg.source.regulation,
+                department: botMsg.source.department,
+                subjectCode: botMsg.source.subjectCode,
+                documentType: botMsg.source.documentType,
+                verificationStatus: botMsg.source.verificationStatus,
+                pdfUrl: botMsg.source.pdfUrl,
+                sourcePage: botMsg.source.sourcePage,
+              }
+            : undefined;
+          setHistoryItems(
+            recordHistoryEntry({
+              id: botMsg.id,
+              question: q,
+              answerPreview: botMsg.text,
+              status: botMsg.status,
+              source: srcMeta,
+              pdfUrl: botMsg.pdfUrl,
+              sourceUrl: botMsg.sourceUrl,
+            }),
+          );
+        }
       }
     } catch {
       setMessages((prev) => [
@@ -583,11 +652,32 @@ export function RivaAssistant({
             Strict Regulation + Code + Type Retrieval
           </div>
         </div>
-        <div className="ml-auto flex items-center gap-2">
-          <span className="hidden items-center gap-1.5 text-xs text-white/90 sm:flex">
+        <div className="ml-auto flex items-center gap-1.5">
+          <span className="hidden items-center gap-1.5 text-xs text-white/90 md:flex">
             <span className="h-2 w-2 rounded-full bg-emerald-400 ring-2 ring-emerald-400/30" />
             Online
           </span>
+          <button
+            type="button"
+            onClick={() => setDrawerOpen((v) => !v)}
+            title="History, Saved Items & PDFs"
+            aria-label="Open history and saved items"
+            className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-bold transition ${
+              drawerOpen ? "bg-white text-[#0d2a5c]" : "bg-white/10 text-white hover:bg-white/20"
+            }`}
+          >
+            <History className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">Saved</span>
+            {savedAnswers.length + bookmarkedPdfs.length > 0 && (
+              <span
+                className={`rounded-full px-1.5 text-[10px] ${
+                  drawerOpen ? "bg-[#0d2a5c] text-white" : "bg-emerald-400 text-[#091f45]"
+                }`}
+              >
+                {savedAnswers.length + bookmarkedPdfs.length}
+              </span>
+            )}
+          </button>
           {(messages.length > 0 || contextEnvelope !== null) && (
             <button
               type="button"
@@ -611,6 +701,285 @@ export function RivaAssistant({
           )}
         </div>
       </div>
+
+      {/* Feature 7 & 8: Privacy-safe Local History, Saved Answers, Bookmarked PDFs & Reports Panel */}
+      {drawerOpen && (
+        <div className="max-h-[55%] shrink-0 overflow-y-auto border-b border-slate-200 bg-slate-50 px-3 py-2.5 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2 pb-2">
+            <div className="flex flex-wrap gap-1">
+              {(
+                [
+                  ["recent", `Recent (${historyItems.length})`],
+                  ["saved", `Saved (${savedAnswers.length})`],
+                  ["pdfs", `PDFs (${bookmarkedPdfs.length})`],
+                  ["reports", `Reports (${feedbackReports.length})`],
+                ] as const
+              ).map(([tabKey, label]) => (
+                <button
+                  key={tabKey}
+                  type="button"
+                  onClick={() => setDrawerTab(tabKey)}
+                  className={`rounded-full px-2.5 py-1 text-[11px] font-bold transition ${
+                    drawerTab === tabKey
+                      ? "bg-[#0d2a5c] text-white"
+                      : "border border-slate-200 bg-white text-slate-700 hover:bg-slate-100"
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            <button
+              type="button"
+              onClick={() => setDrawerOpen(false)}
+              className="rounded-md px-2 py-0.5 text-[11px] font-semibold text-slate-500 hover:bg-slate-200 hover:text-slate-800"
+            >
+              Close
+            </button>
+          </div>
+          <p className="mb-2 text-[10.5px] text-slate-500">
+            Stored locally in this browser only — no login, no server upload, no personal data.
+          </p>
+
+          {drawerTab === "recent" && (
+            <div className="space-y-1.5">
+              {historyItems.length === 0 ? (
+                <div className="rounded-lg border border-dashed border-slate-300 bg-white p-3 text-center text-slate-500">
+                  No recent questions yet. Ask RIVA anything to build your local history.
+                </div>
+              ) : (
+                <>
+                  <div className="flex justify-end">
+                    <button
+                      type="button"
+                      onClick={() => setHistoryItems(clearHistory())}
+                      className="inline-flex items-center gap-1 text-[10.5px] font-semibold text-red-700 hover:underline"
+                    >
+                      <Trash2 className="h-3 w-3" /> Clear history
+                    </button>
+                  </div>
+                  {historyItems.slice(0, 15).map((h) => (
+                    <div
+                      key={h.id}
+                      className="flex items-start justify-between gap-2 rounded-lg border border-slate-200 bg-white p-2"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDrawerOpen(false);
+                          void sendQuestion(h.question);
+                        }}
+                        className="min-w-0 flex-1 text-left"
+                      >
+                        <div className="truncate font-semibold text-[#0d2a5c]">{h.question}</div>
+                        <div className="mt-0.5 line-clamp-1 text-[10.5px] text-slate-500">
+                          {h.source?.regulation ? `${h.source.regulation} · ` : ""}
+                          {new Date(h.timestamp).toLocaleString()}
+                        </div>
+                      </button>
+                      <button
+                        type="button"
+                        aria-label="Remove history entry"
+                        onClick={() => setHistoryItems(removeHistoryEntry(h.id))}
+                        className="shrink-0 rounded p-1 text-slate-400 hover:bg-red-50 hover:text-red-700"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  ))}
+                </>
+              )}
+            </div>
+          )}
+
+          {drawerTab === "saved" && (
+            <div className="space-y-1.5">
+              {savedAnswers.length === 0 ? (
+                <div className="rounded-lg border border-dashed border-slate-300 bg-white p-3 text-center text-slate-500">
+                  No saved answers yet. Click &ldquo;Save&rdquo; below any answer to keep it here.
+                </div>
+              ) : (
+                <>
+                  <div className="flex justify-end">
+                    <button
+                      type="button"
+                      onClick={() => setSavedAnswers(clearSavedAnswers())}
+                      className="inline-flex items-center gap-1 text-[10.5px] font-semibold text-red-700 hover:underline"
+                    >
+                      <Trash2 className="h-3 w-3" /> Clear saved answers
+                    </button>
+                  </div>
+                  {savedAnswers.map((sa) => (
+                    <div key={sa.id} className="rounded-lg border border-slate-200 bg-white p-2">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="truncate font-bold text-[#0d2a5c]">{sa.question}</div>
+                          <div className="mt-0.5 line-clamp-2 whitespace-pre-wrap text-[11px] text-slate-600">
+                            {sa.answer.slice(0, 220)}
+                          </div>
+                        </div>
+                        <div className="flex shrink-0 items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => void copyToClipboard(`saved-${sa.id}`, sa.answer)}
+                            className="rounded p-1 text-slate-500 hover:bg-slate-100 hover:text-[#0d2a5c]"
+                            aria-label="Copy saved answer"
+                          >
+                            {copiedId === `saved-${sa.id}` ? (
+                              <Check className="h-3.5 w-3.5 text-emerald-600" />
+                            ) : (
+                              <Copy className="h-3.5 w-3.5" />
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setSavedAnswers(removeSavedAnswer(sa.id))}
+                            className="rounded p-1 text-slate-400 hover:bg-red-50 hover:text-red-700"
+                            aria-label="Remove saved answer"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                      {sa.pdfUrl && (
+                        <a
+                          href={safeHttpUrl(sa.pdfUrl) ?? "#"}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="mt-1 inline-flex items-center gap-1 text-[10.5px] font-bold text-[#0d2a5c] hover:underline"
+                        >
+                          <FileText className="h-3 w-3" /> Open Official PDF
+                        </a>
+                      )}
+                    </div>
+                  ))}
+                </>
+              )}
+            </div>
+          )}
+
+          {drawerTab === "pdfs" && (
+            <div className="space-y-1.5">
+              {bookmarkedPdfs.length === 0 ? (
+                <div className="rounded-lg border border-dashed border-slate-300 bg-white p-3 text-center text-slate-500">
+                  No bookmarked PDFs yet. Click &ldquo;Bookmark PDF&rdquo; under any document
+                  answer.
+                </div>
+              ) : (
+                <>
+                  <div className="flex justify-end">
+                    <button
+                      type="button"
+                      onClick={() => setBookmarkedPdfs(clearBookmarkedPdfs())}
+                      className="inline-flex items-center gap-1 text-[10.5px] font-semibold text-red-700 hover:underline"
+                    >
+                      <Trash2 className="h-3 w-3" /> Clear bookmarks
+                    </button>
+                  </div>
+                  {bookmarkedPdfs.map((bp) => (
+                    <div
+                      key={bp.id}
+                      className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white p-2"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <a
+                          href={safeHttpUrl(bp.pdfUrl) ?? "#"}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="block truncate font-bold text-[#0d2a5c] hover:underline"
+                        >
+                          {bp.title}
+                        </a>
+                        <div className="mt-0.5 text-[10.5px] text-slate-500">
+                          {[bp.regulation, bp.department, bp.subjectCode, bp.documentType]
+                            .filter(Boolean)
+                            .join(" · ")}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setBookmarkedPdfs(removeBookmarkedPdf(bp.id))}
+                        className="shrink-0 rounded p-1 text-slate-400 hover:bg-red-50 hover:text-red-700"
+                        aria-label="Remove bookmarked PDF"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  ))}
+                </>
+              )}
+            </div>
+          )}
+
+          {drawerTab === "reports" && (
+            <div className="space-y-1.5">
+              {feedbackReports.length === 0 ? (
+                <div className="rounded-lg border border-dashed border-slate-300 bg-white p-3 text-center text-slate-500">
+                  No local feedback reports saved yet. Use &ldquo;Report&rdquo; below an answer to
+                  flag an issue.
+                </div>
+              ) : (
+                <>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (typeof window === "undefined") return;
+                        const blob = new Blob([exportFeedbackReportsJson(feedbackReports)], {
+                          type: "application/json",
+                        });
+                        const url = URL.createObjectURL(blob);
+                        const a = document.createElement("a");
+                        a.href = url;
+                        a.download = "riva-feedback-reports.json";
+                        a.click();
+                        URL.revokeObjectURL(url);
+                      }}
+                      className="inline-flex items-center gap-1 rounded-md border border-[#c9d6ea] bg-white px-2 py-0.5 text-[10.5px] font-bold text-[#0d2a5c] hover:bg-[#e8f0fb]"
+                    >
+                      <Download className="h-3 w-3" /> Export JSON
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setFeedbackReports(clearFeedbackReports())}
+                      className="inline-flex items-center gap-1 text-[10.5px] font-semibold text-red-700 hover:underline"
+                    >
+                      <Trash2 className="h-3 w-3" /> Clear reports
+                    </button>
+                  </div>
+                  {feedbackReports.map((fr) => (
+                    <div
+                      key={fr.id}
+                      className="flex items-start justify-between gap-2 rounded-lg border border-slate-200 bg-white p-2"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="font-bold text-amber-900">
+                          {fr.category}{" "}
+                          <span className="font-normal text-slate-500">(saved locally)</span>
+                        </div>
+                        <div className="truncate text-[11px] text-slate-700">{fr.question}</div>
+                        {fr.note && (
+                          <div className="mt-0.5 line-clamp-1 text-[10.5px] text-slate-500">
+                            {fr.note}
+                          </div>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setFeedbackReports(removeFeedbackReport(fr.id))}
+                        className="shrink-0 rounded p-1 text-slate-400 hover:bg-red-50 hover:text-red-700"
+                        aria-label="Remove feedback report"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  ))}
+                </>
+              )}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Body */}
       <div ref={bodyRef} className="min-w-0 flex-1 overflow-y-auto overflow-x-hidden p-4">
@@ -660,6 +1029,40 @@ export function RivaAssistant({
             const isLastMessage = msgIdx === messages.length - 1;
             const parsedBlocks = m.role === "assistant" ? parseMessageBlocks(m.text) : [];
             const hasTable = parsedBlocks.some((b) => b.kind === "table");
+            const isSaved =
+              m.role === "assistant" && savedAnswers.some((sa) => sa.answerId === m.id);
+            const verifiedPdfUrl = m.role === "assistant" ? safeHttpUrl(m.pdfUrl) : null;
+            const isPdfBookmarked =
+              Boolean(verifiedPdfUrl) && bookmarkedPdfs.some((bp) => bp.pdfUrl === verifiedPdfUrl);
+            const isMetaOnlyNoDocLink =
+              m.reason === "subject_credits_matched" ||
+              m.reason === "subject_periods_matched" ||
+              m.reason === "subject_credits_and_periods_matched" ||
+              m.reason === "subject_title_matched" ||
+              m.reason === "subject_semester_matched" ||
+              m.reason === "subject_branch_matched" ||
+              m.reason === "mini_academic_ltp" ||
+              m.reason === "mini_academic_ltp_tuple" ||
+              m.reason === "small_talk" ||
+              m.reason === "conversation_reset";
+            const questionForMsg =
+              m.questionText ??
+              (msgIdx > 0 && messages[msgIdx - 1]?.role === "user"
+                ? messages[msgIdx - 1]!.text
+                : "");
+            const sourceMetaForMsg: StoredSourceMeta | undefined = m.source
+              ? {
+                  id: m.source.id,
+                  title: m.source.title,
+                  regulation: m.source.regulation,
+                  department: m.source.department,
+                  subjectCode: m.source.subjectCode,
+                  documentType: m.source.documentType,
+                  verificationStatus: m.source.verificationStatus,
+                  pdfUrl: m.source.pdfUrl,
+                  sourcePage: m.source.sourcePage,
+                }
+              : undefined;
 
             return (
               <div
@@ -667,6 +1070,7 @@ export function RivaAssistant({
                 className={`flex flex-col ${m.role === "user" ? "items-end" : "items-start"}`}
               >
                 <div
+                  data-riva-answer-body={m.role === "assistant" ? "true" : undefined}
                   className={`min-w-0 max-w-[92%] whitespace-pre-wrap break-words [overflow-wrap:anywhere] rounded-2xl px-3.5 py-2.5 text-[13px] leading-relaxed ${
                     m.role === "user"
                       ? "rounded-br-sm bg-[#0d2a5c] text-white"
@@ -678,7 +1082,7 @@ export function RivaAssistant({
                   }`}
                 >
                   {m.status === "clarification_needed" && (
-                    <div className="mb-1 flex items-center gap-1 text-[11px] font-bold text-amber-800">
+                    <div className="mb-1 flex select-none items-center gap-1 text-[11px] font-bold text-amber-800">
                       <AlertTriangle className="h-3.5 w-3.5" />
                       Clarification needed (strict academic retrieval)
                     </div>
@@ -707,90 +1111,6 @@ export function RivaAssistant({
                           </div>
                         </div>
                       ))}
-                    </div>
-                  )}
-
-                  {/* Provenance Pills (clause / page / verified source) */}
-                  {m.provenance && m.provenance.length > 0 && (
-                    <div className="mt-2.5 flex flex-wrap gap-1.5 text-[10.5px]">
-                      {m.provenance.slice(0, 6).map((prov, pi) => {
-                        const targetUrl = safeHttpUrl(prov.pdfUrl) || safeHttpUrl(prov.sourcePage);
-                        const labelParts = [prov.title.slice(0, 38)];
-                        if (prov.clauseRef) labelParts.push(`Cl. ${prov.clauseRef}`);
-                        if (prov.pageRef) labelParts.push(prov.pageRef);
-                        const label = labelParts.join(" · ");
-
-                        if (prov.pdfUrl && onPreviewUrl && safeHttpUrl(prov.pdfUrl)) {
-                          return (
-                            <button
-                              key={`${prov.sourceId}-${pi}`}
-                              type="button"
-                              onClick={() => onPreviewUrl(prov.title, prov.pdfUrl!)}
-                              className="inline-flex items-center gap-1 rounded-full border border-[#c9d6ea] bg-white px-2 py-0.5 font-semibold text-[#0d2a5c] hover:bg-[#e8f0fb]"
-                            >
-                              <FileText className="h-3 w-3 shrink-0" />
-                              <span className="truncate max-w-[210px]">{label}</span>
-                            </button>
-                          );
-                        }
-                        if (targetUrl) {
-                          return (
-                            <a
-                              key={`${prov.sourceId}-${pi}`}
-                              href={targetUrl}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="inline-flex items-center gap-1 rounded-full border border-[#c9d6ea] bg-white px-2 py-0.5 font-semibold text-[#0d2a5c] hover:bg-[#e8f0fb]"
-                            >
-                              <span className="truncate max-w-[210px]">{label}</span>
-                              <ExternalLink className="h-2.5 w-2.5 shrink-0" />
-                            </a>
-                          );
-                        }
-                        return (
-                          <span
-                            key={`${prov.sourceId}-${pi}`}
-                            className="inline-flex items-center rounded-full border border-slate-200 bg-white px-2 py-0.5 font-semibold text-slate-700"
-                          >
-                            {label}
-                          </span>
-                        );
-                      })}
-                    </div>
-                  )}
-
-                  {/* Source Metadata Badge */}
-                  {m.source && (
-                    <div className="mt-2.5 flex flex-wrap gap-1.5 text-[10.5px] font-bold">
-                      {m.source.regulation && (
-                        <span className="rounded-md bg-[#0d2a5c]/10 px-1.5 py-0.5 text-[#0d2a5c]">
-                          {m.source.regulation}
-                        </span>
-                      )}
-                      {m.source.department && (
-                        <span className="rounded-md bg-slate-200 px-1.5 py-0.5 text-slate-800">
-                          {m.source.department}
-                        </span>
-                      )}
-                      {m.source.subjectCode && (
-                        <span className="rounded-md bg-orange-100 px-1.5 py-0.5 text-orange-900">
-                          {m.source.subjectCode}
-                        </span>
-                      )}
-                      <span className="rounded-md bg-white px-1.5 py-0.5 text-slate-700 ring-1 ring-slate-200">
-                        {m.source.documentType}
-                      </span>
-                      <span
-                        className={`rounded-md px-1.5 py-0.5 ${
-                          m.source.verificationStatus === "verified_official"
-                            ? "bg-emerald-100 text-emerald-800"
-                            : "bg-amber-100 text-amber-800"
-                        }`}
-                      >
-                        {m.source.verificationStatus === "verified_official"
-                          ? "Verified Official"
-                          : "Unverified"}
-                      </span>
                     </div>
                   )}
 
@@ -871,40 +1191,132 @@ export function RivaAssistant({
                       ))}
                     </div>
                   )}
+                </div>
 
-                  {/* Action Links + Copy Controls */}
-                  {m.role === "assistant" && !m.error && (
-                    <div className="mt-2.5 flex flex-wrap items-center gap-2">
-                      {m.pdfUrl && onPreviewUrl && (
+                {/* SEPARATE Metadata, Official Document Links & Utility Bar (OUTSIDE answer bubble!) */}
+                {m.role === "assistant" && !m.error && (
+                  <div
+                    data-riva-answer-meta="true"
+                    className="mt-1.5 w-full max-w-[92%] select-none space-y-1.5 px-0.5"
+                  >
+                    {m.provenance && m.provenance.length > 0 && !isMetaOnlyNoDocLink && (
+                      <div className="flex flex-wrap gap-1.5 text-[10.5px]">
+                        {m.provenance.slice(0, 6).map((prov, pi) => {
+                          const targetUrl =
+                            safeHttpUrl(prov.pdfUrl) || safeHttpUrl(prov.sourcePage);
+                          const labelParts = [prov.title.slice(0, 38)];
+                          if (prov.clauseRef) labelParts.push(`Cl. ${prov.clauseRef}`);
+                          if (prov.pageRef) labelParts.push(prov.pageRef);
+                          const label = labelParts.join(" · ");
+                          if (prov.pdfUrl && onPreviewUrl && safeHttpUrl(prov.pdfUrl)) {
+                            return (
+                              <button
+                                key={`${prov.sourceId}-${pi}`}
+                                type="button"
+                                onClick={() => onPreviewUrl(prov.title, prov.pdfUrl!)}
+                                className="inline-flex items-center gap-1 rounded-full border border-[#c9d6ea] bg-white px-2 py-0.5 font-semibold text-[#0d2a5c] hover:bg-[#e8f0fb]"
+                              >
+                                <FileText className="h-3 w-3 shrink-0" />
+                                <span className="max-w-[210px] truncate">{label}</span>
+                              </button>
+                            );
+                          }
+                          if (targetUrl) {
+                            return (
+                              <a
+                                key={`${prov.sourceId}-${pi}`}
+                                href={targetUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1 rounded-full border border-[#c9d6ea] bg-white px-2 py-0.5 font-semibold text-[#0d2a5c] hover:bg-[#e8f0fb]"
+                              >
+                                <span className="max-w-[210px] truncate">{label}</span>
+                                <ExternalLink className="h-2.5 w-2.5 shrink-0" />
+                              </a>
+                            );
+                          }
+                          return (
+                            <span
+                              key={`${prov.sourceId}-${pi}`}
+                              className="inline-flex items-center rounded-full border border-slate-200 bg-white px-2 py-0.5 font-semibold text-slate-700"
+                            >
+                              {label}
+                            </span>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    {m.source && (
+                      <div className="flex flex-wrap gap-1 text-[10px] font-bold">
+                        {m.source.regulation && (
+                          <span className="rounded bg-[#0d2a5c]/10 px-1.5 py-0.5 text-[#0d2a5c]">
+                            {m.source.regulation}
+                          </span>
+                        )}
+                        {m.source.department && (
+                          <span className="rounded bg-slate-200/80 px-1.5 py-0.5 text-slate-800">
+                            {m.source.department}
+                          </span>
+                        )}
+                        {m.source.subjectCode && (
+                          <span className="rounded bg-orange-100 px-1.5 py-0.5 text-orange-900">
+                            {m.source.subjectCode}
+                          </span>
+                        )}
+                        <span className="rounded bg-white px-1.5 py-0.5 text-slate-700 ring-1 ring-slate-200">
+                          {m.source.documentType}
+                        </span>
+                        <span
+                          className={`rounded px-1.5 py-0.5 ${
+                            m.source.verificationStatus === "verified_official"
+                              ? "bg-emerald-100 text-emerald-800"
+                              : "bg-amber-100 text-amber-800"
+                          }`}
+                        >
+                          {m.source.verificationStatus === "verified_official"
+                            ? "Verified Official"
+                            : "Unverified"}
+                        </span>
+                      </div>
+                    )}
+
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {verifiedPdfUrl && !isMetaOnlyNoDocLink && onPreviewUrl && (
                         <button
                           type="button"
                           onClick={() =>
-                            onPreviewUrl(m.source?.title ?? "Official RVRJC Document", m.pdfUrl!)
+                            onPreviewUrl(
+                              m.source?.title ?? "Official RVRJC Document",
+                              verifiedPdfUrl,
+                            )
                           }
-                          className="inline-flex items-center gap-1 rounded-lg bg-[#0d2a5c] px-2.5 py-1.5 text-[11.5px] font-bold text-white transition hover:bg-[#091f45]"
+                          className="inline-flex items-center gap-1 rounded-lg bg-[#0d2a5c] px-2.5 py-1 text-[11px] font-bold text-white transition hover:bg-[#091f45]"
                         >
                           <FileText className="h-3.5 w-3.5" />
                           Preview
                         </button>
                       )}
-                      {(m.pdfUrl || m.sourceUrl) && (
+                      {!isMetaOnlyNoDocLink && (verifiedPdfUrl || safeHttpUrl(m.sourceUrl)) && (
                         <a
-                          href={m.pdfUrl || m.sourceUrl}
+                          href={verifiedPdfUrl || safeHttpUrl(m.sourceUrl) || "#"}
                           target="_blank"
                           rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1 rounded-lg border border-[#c9d6ea] bg-white px-2.5 py-1.5 text-[11.5px] font-bold text-[#0d2a5c] transition hover:bg-[#e8f0fb]"
+                          className="inline-flex items-center gap-1 rounded-lg border border-[#c9d6ea] bg-white px-2.5 py-1 text-[11px] font-bold text-[#0d2a5c] transition hover:bg-[#e8f0fb]"
                         >
                           {m.sourceLabel || "Open Official Source"}
                           <ExternalLink className="h-3 w-3" />
                         </a>
                       )}
-                      {m.source?.sourcePage &&
+                      {!isMetaOnlyNoDocLink &&
+                        m.source?.sourcePage &&
+                        safeHttpUrl(m.source.sourcePage) &&
                         m.source.sourcePage !== (m.pdfUrl || m.sourceUrl) && (
                           <a
-                            href={m.source.sourcePage}
+                            href={safeHttpUrl(m.source.sourcePage) || "#"}
                             target="_blank"
                             rel="noopener noreferrer"
-                            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11.5px] font-semibold text-slate-600 hover:text-[#0d2a5c]"
+                            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-semibold text-slate-600 hover:text-[#0d2a5c]"
                           >
                             Source Page
                           </a>
@@ -912,7 +1324,7 @@ export function RivaAssistant({
                       <button
                         type="button"
                         onClick={() => void copyToClipboard(`ans-${m.id}`, m.text)}
-                        className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-600 transition hover:border-[#0d2a5c] hover:text-[#0d2a5c]"
+                        className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-semibold text-slate-600 transition hover:border-[#0d2a5c] hover:text-[#0d2a5c]"
                       >
                         {copiedId === `ans-${m.id}` ? (
                           <>
@@ -930,7 +1342,7 @@ export function RivaAssistant({
                           onClick={() =>
                             void copyToClipboard(`tbl-${m.id}`, tablesToCsv(parsedBlocks))
                           }
-                          className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-600 transition hover:border-[#0d2a5c] hover:text-[#0d2a5c]"
+                          className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-semibold text-slate-600 transition hover:border-[#0d2a5c] hover:text-[#0d2a5c]"
                         >
                           {copiedId === `tbl-${m.id}` ? (
                             <>
@@ -943,29 +1355,88 @@ export function RivaAssistant({
                           )}
                         </button>
                       )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const res = toggleSavedAnswer({
+                            answerId: m.id,
+                            question: questionForMsg,
+                            answer: m.text,
+                            source: sourceMetaForMsg,
+                            pdfUrl: verifiedPdfUrl ?? undefined,
+                            sourceUrl: m.sourceUrl,
+                          });
+                          setSavedAnswers(res.items);
+                        }}
+                        className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-semibold transition ${
+                          isSaved
+                            ? "border-emerald-300 bg-emerald-50 text-emerald-800"
+                            : "border-slate-200 bg-white text-slate-600 hover:border-[#0d2a5c] hover:text-[#0d2a5c]"
+                        }`}
+                      >
+                        <Bookmark className={`h-3 w-3 ${isSaved ? "fill-emerald-700" : ""}`} />
+                        {isSaved ? "Saved" : "Save"}
+                      </button>
+                      {verifiedPdfUrl && !isMetaOnlyNoDocLink && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const res = toggleBookmarkedPdf({
+                              title: m.source?.title || m.sourceLabel || "Official RVRJC PDF",
+                              pdfUrl: verifiedPdfUrl,
+                              sourcePage: m.source?.sourcePage,
+                              regulation: m.source?.regulation,
+                              department: m.source?.department,
+                              subjectCode: m.source?.subjectCode,
+                              documentType: m.source?.documentType,
+                              verificationStatus: m.source?.verificationStatus,
+                            });
+                            setBookmarkedPdfs(res.items);
+                          }}
+                          className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-semibold transition ${
+                            isPdfBookmarked
+                              ? "border-[#0d2a5c] bg-[#e8f0fb] text-[#0d2a5c]"
+                              : "border-slate-200 bg-white text-slate-600 hover:border-[#0d2a5c] hover:text-[#0d2a5c]"
+                          }`}
+                        >
+                          <FileText className="h-3 w-3" />
+                          {isPdfBookmarked ? "Bookmarked" : "Bookmark PDF"}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setReportTarget(m)}
+                        className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-semibold text-slate-600 transition hover:border-amber-400 hover:bg-amber-50 hover:text-amber-900"
+                      >
+                        <Flag className="h-3 w-3" /> Report
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {/* SEPARATE Follow-Up Suggestion Chips (OUTSIDE answer bubble & metadata!) */}
+                {m.role === "assistant" &&
+                  !m.error &&
+                  isLastMessage &&
+                  !busy &&
+                  m.followUpSuggestions &&
+                  m.followUpSuggestions.length > 0 && (
+                    <div
+                      data-riva-suggestions="true"
+                      className="mt-1.5 flex w-full max-w-[92%] select-none flex-wrap gap-1.5 px-0.5"
+                    >
+                      {m.followUpSuggestions.slice(0, 4).map((s) => (
+                        <button
+                          key={s}
+                          type="button"
+                          onClick={() => void sendQuestion(s)}
+                          className="rounded-full border border-[#c9d6ea] bg-white px-2.5 py-1 text-[11px] font-bold text-[#0d2a5c] transition hover:bg-[#e8f0fb]"
+                        >
+                          {s}
+                        </button>
+                      ))}
                     </div>
                   )}
-
-                  {/* Context-Aware Follow-Up Chips (shown on latest assistant reply) */}
-                  {m.role === "assistant" &&
-                    isLastMessage &&
-                    !busy &&
-                    m.followUpSuggestions &&
-                    m.followUpSuggestions.length > 0 && (
-                      <div className="mt-2.5 flex flex-wrap gap-1.5 border-t border-slate-200/80 pt-2">
-                        {m.followUpSuggestions.slice(0, 4).map((s) => (
-                          <button
-                            key={s}
-                            type="button"
-                            onClick={() => void sendQuestion(s)}
-                            className="rounded-full border border-[#c9d6ea] bg-white px-2.5 py-1 text-[11px] font-bold text-[#0d2a5c] transition hover:bg-[#e8f0fb]"
-                          >
-                            {s}
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                </div>
               </div>
             );
           })}
@@ -1017,6 +1488,30 @@ export function RivaAssistant({
           rvrjcce.ac.in
         </a>
       </div>
+
+      {reportTarget && (
+        <FeedbackDialog
+          answerId={reportTarget.id}
+          question={reportTarget.questionText ?? ""}
+          source={
+            reportTarget.source
+              ? {
+                  id: reportTarget.source.id,
+                  title: reportTarget.source.title,
+                  regulation: reportTarget.source.regulation,
+                  department: reportTarget.source.department,
+                  subjectCode: reportTarget.source.subjectCode,
+                  documentType: reportTarget.source.documentType,
+                  verificationStatus: reportTarget.source.verificationStatus,
+                  pdfUrl: reportTarget.source.pdfUrl,
+                  sourcePage: reportTarget.source.sourcePage,
+                }
+              : undefined
+          }
+          onClose={() => setReportTarget(null)}
+          onSaved={(items) => setFeedbackReports(items)}
+        />
+      )}
     </div>
   );
 

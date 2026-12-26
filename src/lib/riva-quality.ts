@@ -90,7 +90,31 @@ const SINGLE_INTENT_EXCLUSION_PATTERNS: Array<[string, RegExp]> = [
   ],
   [
     "same_syllabus_sections",
-    /\b(?:objectives?|outcomes?|units?|headings?|topics?|text\s*books?|experiments?)\s+(?:and|&)\s+(?:objectives?|outcomes?|units?|headings?|topics?|text\s*books?|experiments?|pdf)\b/i,
+    /\b(?:objectives?|outcomes?|units?|unit[\s-]*wise(?:\s+syllabus)?|headings?|topics?|text\s*books?|experiments?)\s+(?:and|&)\s+(?:course\s+)?(?:objectives?|outcomes?|units?|headings?|topics?|text\s*books?|experiments?|pdf)\b|\bsyllabus\s+(?:and|&)\s+(?:course\s+)?(?:outcomes?|objectives?|text\s*books?|units?)\b/i,
+  ],
+  [
+    "promotion_detention_readmission",
+    /\b(?:promotion|promoted|detention|detained)\b[^?!.;]{0,30}\b(?:promotion|promoted|detention|detained|readmission)\b/i,
+  ],
+  [
+    "internal_and_external_marks",
+    /\b(?:internal|sessional|cie)\b[^?!.;]{0,35}\b(?:external|see|end\s+exam(?:ination)?)\b|\b(?:external|see)\b[^?!.;]{0,35}\b(?:internal|sessional|cie)\b/i,
+  ],
+  [
+    "ltp_and_period_words",
+    /\blecture\s*,\s*tutorial\s+(?:and|&)\s+practical\b|\btutorial\s+(?:and|&)\s+practical\b|\btheory\s+(?:and|&)\s+practical\b/i,
+  ],
+  [
+    "assessment_and_grading_pairs",
+    /\b(?:assignment|assignments)\s+(?:and|&)\s+(?:quiz|quizzes|mid)\b|\b(?:grades?|grading)\b[^?!.;]{0,25}\b(?:credits?|sgpa|cgpa)\b|\bhonou?rs?\s+(?:and|&)\s+minor\b|\binternship\s+(?:and|&)\s+project\b|\bproject\s+(?:and|&)\s+internship\b/i,
+  ],
+  [
+    "dept_and_sem_or_negated_fields",
+    /\b(?:department|branch)\s+(?:and|&)\s+(?:semester|regulation)\b|\b(?:semester|regulation)\s+(?:and|&)\s+(?:department|branch)\b|\bwhich\s+(?:page|tab|section|link)\b|\bwithout\s+credits?\s+(?:and|&)\s+(?:l\s*[/-]\s*t\s*[/-]\s*p|ltp|periods?)\b|\bcredits?\s+(?:and|&)\s+(?:l\s*[/-]\s*t\s*[/-]\s*p|ltp)\b/i,
+  ],
+  [
+    "registration_and_withdrawal",
+    /\b(?:course\s+)?registration\s+(?:and|&)\s+(?:withdrawal|elective)\b|\bwithdrawal\s+(?:and|&)\s+registration\b/i,
   ],
   [
     "same_fee_categories",

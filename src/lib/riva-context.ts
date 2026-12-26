@@ -1583,8 +1583,20 @@ export function resolveTurnContext(
       };
     }
 
+    const isIndependentNonSemIntent =
+      nlu.intent === "regulation_qa" ||
+      nlu.intent === "calculator" ||
+      nlu.intent === "academic_calendar_query" ||
+      nlu.intent === "exam_timetable_query" ||
+      nlu.intent === "notice_query" ||
+      nlu.intent === "catalogue_stats" ||
+      nlu.intent === "navigation_help" ||
+      nlu.intent === "mini_academic_qa" ||
+      codes.length > 0;
+
     if (
       pend.kind === "missing_semester_params" &&
+      !isIndependentNonSemIntent &&
       (nlu.intent === "semester_catalogue" ||
         semNum !== undefined ||
         Boolean(dept) ||
@@ -2011,10 +2023,10 @@ export function resolveTurnContext(
 
   // 11. Semester catalogue follow-ups ("Only labs?", "With credits?", "What about 5th sem?", "Instead ECE", "What about R20?")
   const asksSemRefinementWords =
-    /\b(?:with|include|show|add|also)\s+(?:the\s+)?(?:credits?|periods?|l\s*[/-]\s*t\s*[/-]\s*p|ltp)\b/i.test(
+    /\b(?:with|without|include|exclude|excluding|hide|omit|skip|no|show|add|also)\s+(?:the\s+)?(?:(?:l\s*[/-]\s*t\s*[/-]\s*p|ltp|periods?)\s+(?:and|&)\s+)?(?:credits?|periods?|l\s*[/-]\s*t\s*[/-]\s*p|ltp)\b/i.test(
       question,
     ) ||
-    /^\s*(?:credits?|periods?|l\s*[/-]\s*t\s*[/-]\s*p|ltp|with\s+credits?|with\s+periods?|periods?\s+(?:and|&)\s+credits?|credits?\s+(?:and|&)\s+periods?|all|both|labs?|only\s+labs?|theory|only\s+theory)\s*[.?!]*$/i.test(
+    /^\s*(?:credits?|periods?|l\s*[/-]\s*t\s*[/-]\s*p|ltp|(?:with|without|no|exclude)\s+credits?|(?:with|without|no|exclude)\s+(?:periods?|l\s*[/-]\s*t\s*[/-]\s*p|ltp)|periods?\s+(?:and|&)\s+credits?|credits?\s+(?:and|&)\s+periods?|all|both|labs?|only\s+labs?|theory|only\s+theory)\s*[.?!]*$/i.test(
       question,
     );
   const isShortBranchOrRegSwitch =

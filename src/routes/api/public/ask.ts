@@ -359,7 +359,7 @@ function answerConversationalCalculator(
     const cgpaM =
       ql.match(/\bcgpa\s*(?:of|is|=|:)?\s*(\d+(?:\.\d+)?)\b/) ??
       ql.match(/\b(\d+(?:\.\d+)?)\s*cgpa\b/) ??
-      ql.match(/\bconvert\s+(\d+(?:\.\d+)?)\b/);
+      ql.match(/\bconvert\s+(?:a\s+|my\s+)?(?:cgpa\s+(?:of\s+)?)?(\d+(?:\.\d+)?)\b/);
     const cgpaVal = cgpaM?.[1] ? Number.parseFloat(cgpaM[1]) : NaN;
     if (Number.isFinite(cgpaVal) && cgpaVal >= 0 && cgpaVal <= 10) {
       const calc = convertCgpaToPercentage(calcReg, cgpaVal);
@@ -400,6 +400,9 @@ function answerConversationalCalculator(
   // 2) Attendance percentage / shortage / required classes
   if (cue === "attendance") {
     const fracM =
+      ql.match(
+        /\b(\d{1,4})\s+(?:attended\s+)?(?:classes?\s+)?(?:out\s+of|of|\/)\s*(\d{1,4})(?:\s+classes?)?\b/,
+      ) ??
       ql.match(/\b(\d{1,4})\s*(?:out\s+of|\/)\s*(\d{1,4})\b/) ??
       ql.match(/\battended\s+(\d{1,4})[^0-9]{1,25}conducted\s+(\d{1,4})\b/);
     if (fracM?.[1] && fracM[2]) {
@@ -1150,7 +1153,7 @@ async function dispatchSingleTurn(
       explicitSemBranch.multiple,
       prog,
       semEntries,
-      { scopeOverride: effScope },
+      { scopeOverride: effScope, constraints: parsed.outputConstraints },
     );
 
     let semEntities: ResultEntity[] = [];
@@ -2248,7 +2251,28 @@ async function dispatchSingleTurn(
   );
   if (qWords.length >= 2) {
     const docHits = retrievalDocs
-      .filter((d) => d.cat !== "syllabi" && d.cat !== "examination")
+      .filter((d) => {
+        if (d.cat === "syllabi" || d.cat === "examination") return false;
+        // STRICT RC-01 GUARD: Never substitute a different regulation or programme booklet!
+        if (reg && d.reg && d.reg !== reg) return false;
+        if (reg && !d.reg && d.cat === "regulations") return false;
+        if (prog && d.cat === "regulations") {
+          const dHay = `${d.title} ${d.dept} ${d.url}`.toLowerCase();
+          const dProg = /\bbba\b/.test(dHay)
+            ? "BBA"
+            : /\bmba\b/.test(dHay)
+              ? "MBA"
+              : /\bmca\b/.test(dHay)
+                ? "MCA"
+                : /m\.?tech/.test(dHay)
+                  ? "MTECH"
+                  : /b\.?tech|-ug-/.test(dHay)
+                    ? "BTECH"
+                    : "";
+          if (dProg && dProg !== prog) return false;
+        }
+        return true;
+      })
       .map((d) => {
         const titleL = d.title.toLowerCase();
         const excL = d.excerpt.toLowerCase();
