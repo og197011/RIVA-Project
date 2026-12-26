@@ -54,18 +54,19 @@ export const KB: KbChunk[] = [
     keywords: [
       "fee", "fees", "fee structure", "tuition", "tuition fee", "cost", "how much",
       "amount", "rupees", "category a", "category b", "mtech fee", "mba fee", "mca fee",
-      "bba fee", "2nd year fees", "second year fees", "annual fee",
+      "bba fee", "2nd year fees", "second year fees", "annual fee", "by course",
+      "admission category", "quantum computing", "proposed tuition", "2026-27",
     ],
     answer:
-      "Official fee structure (per year):\n\n" +
-      "B.Tech (all branches) — Category-A / Convener Quota: Rs. 1,05,000 for 2025-26 (fixed by the Govt. of A.P.).\n" +
+      "Official fee structure (per year, Academic Year 2026-27):\n\n" +
+      "B.Tech (all branches) — Category-A / Convener Quota: Rs. 1,05,000 for 2026-27 (fixed by the Govt. of A.P.).\n" +
       "Category-B / Management Quota proposed tuition fee for 2026-27 varies by branch:\n" +
       "• Quantum Computing — Rs. 2,50,000\n" +
       "• AI, AI & Data Science, CSE, CSE (AI & ML) — Rs. 2,00,000\n" +
       "• CSE (Data Science) — Rs. 1,75,000\n" +
       "• Information Technology, ECE — Rs. 1,50,000\n" +
       "• EEE, Mechanical, Chemical, Civil — Rs. 75,000\n\n" +
-      "BBA — Category-A Rs. 18,000; Category-B Rs. 50,000.\n" +
+      "BBA — Category-A Rs. 21,000 (2026-27); Category-B proposed Rs. 50,000.\n" +
       "M.Tech (AI, AI & DS, Robotics & AI, Power Systems & Renewable Energy, Structural Engg., VLSI) — Rs. 90,000.\n" +
       "MBA and MCA — Rs. 60,000 each.\n\n" +
       "Optional charges: college bus transport Rs. 13,500 from Guntur and Rs. 15,000 from Chilakaluripet; hostel Rs. 48,000 for 2026-27 plus a refundable caution deposit of Rs. 4,000.\n\n" +
@@ -100,13 +101,18 @@ export const KB: KbChunk[] = [
       "important dates", "when do classes start", "odd semester",
     ],
     answer:
-      "Academic calendars for B.Tech, M.Tech, MCA, MBA and BBA are published year-wise by the college (2018-19 through 2026-27), with a downloadable PDF for each class and regulation.\n\n" +
-      "UG Academic Calendar, Odd Semester 2026-27 (Regulation R24):\n" +
-      "• B.Tech IV Year & III Year, BBA II Year — class work from 17-JUN-2026; first mid 17-AUG-2026; last working day 24-OCT-2026; second mid 26-OCT-2026; semester-end exams from 11-NOV-2026.\n" +
-      "• BBA III Year — class work from 24-JUN-2026, same mid/exam dates.\n" +
-      "• B.Tech II Year — class work from 03-AUG-2026; first mid 21-SEP-2026; last working day 21-NOV-2026; second mid 23-NOV-2026; semester-end exams from 07-DEC-2026.\n" +
-      "• B.Tech I Year — class work from 03-AUG-2026; first mid 02-NOV-2026.\n\n" +
-      "Always download the PDF for your exact class and regulation from the official page for the authoritative dates.",
+      "Academic calendars for B.Tech, M.Tech, MCA, MBA and BBA are published year-wise (2018-19 through 2026-27) with a downloadable PDF for each class and regulation.\n\n" +
+      "UG Academic Calendar 2026-27 — Odd Semester:\n" +
+      "• B.Tech IV Year (R20) & III Year (R24), BBA II Year (R24) — class work 17-JUN-2026; first mid 17-AUG-2026; last working day 24-OCT-2026; second mid 26-OCT-2026; sem-end exams 11-NOV-2026.\n" +
+      "• BBA III Year (R24) — class work 24-JUN-2026; same mid/exam dates.\n" +
+      "• B.Tech II Year (R24) — class work 03-AUG-2026; first mid 21-SEP-2026; last working day 21-NOV-2026; second mid 23-NOV-2026; sem-end exams 07-DEC-2026.\n" +
+      "• B.Tech I Year (R26) — class work 03-AUG-2026; first mid 02-NOV-2026; last working day 31-DEC-2026; second mid 02-JAN-2027; sem-end exams 20-JAN-2027.\n\n" +
+      "UG Academic Calendar 2026-27 — Even Semester:\n" +
+      "• B.Tech II Year (R24) — class work 21-DEC-2026; first mid 15-FEB-2027; last working day 17-APR-2027; second mid 19-APR-2027; sem-end exams 03-MAY-2027.\n" +
+      "• B.Tech III Year (R24) — class work 30-NOV-2026; first mid 01-FEB-2027; last working day 03-APR-2027; second mid 05-APR-2027; sem-end exams 21-APR-2027.\n" +
+      "• B.Tech IV Year (R20) — class work 30-NOV-2026; last working day 01-MAY-2027; sem-end exams 05-MAY-2027.\n" +
+      "• B.Tech I Year (R26) — class work 08-FEB-2027; first mid 05-APR-2027; last working day 03-JUL-2027; second mid 05-JUL-2027; sem-end exams 19-JUL-2027.\n\n" +
+      "Always confirm your exact class/regulation PDF on the official Academic Calendars page.",
     sourceLabel: "Official Academic Calendars page",
     sourceUrl: "https://rvrjcce.ac.in/xacademiccalender.php",
   },
@@ -131,28 +137,44 @@ export const KB: KbChunk[] = [
     keywords: [
       "result", "results", "marks", "grade", "cgpa", "sgpa", "revaluation",
       "regulation wise result", "register number", "regno", "check result",
+      "autonomous results", "semester examination results", "exam results",
+      "where can students see", "results portal",
     ],
     answer:
-      "Published examination results are available from the Examination Cell:\n\n" +
-      "• Results portal (batch-wise / examination-wise): https://rvrjcce.ac.in/examcell/results/\n" +
-      "• Register-number-wise results: https://rvrjcce.ac.in/examcell/results/\n" +
+      "Published autonomous examination results are available on the official Examination Cell results portals:\n\n" +
+      "• Autonomous Results portal (batch-wise / examination-wise, including R24 B.Tech results): https://rvrjcce.ac.in/examcell/results/\n" +
+      "• Register-number-wise results: https://rvrjcce.ac.in/examcell/results/regnoresultsR.php\n" +
       "• Consolidated results page: https://rvrjcce.ac.in/xresults-new.php\n\n" +
-      "Enter your register number on the RegNo-wise page to see your semester results. Malpractice cases and their punishments are also published by the Examination Cell.",
-    sourceLabel: "Official Results page",
-    sourceUrl: "https://rvrjcce.ac.in/xresults-new.php",
+      "Enter your register number or select your batch/examination notification on the results portal to view semester results.",
+    sourceLabel: "Official Autonomous Results Portal",
+    sourceUrl: "https://rvrjcce.ac.in/examcell/results/",
   },
   {
     id: "departments",
     topic: "Departments",
     keywords: [
       "department", "departments", "branch", "branches", "programmes", "programs",
-      "courses offered", "cse", "ece", "eee", "mechanical", "civil", "chemical", "it",
+      "courses offered", "undergraduate", "ug", "btech", "b.tech", "intake",
+      "cse", "ece", "eee", "mechanical", "civil", "chemical", "it",
       "mba", "mca", "bba", "quantum", "ai", "data science", "csbs", "iot",
     ],
     answer:
-      "Departments and programmes at RVR & JC College of Engineering (Autonomous):\n\n" +
-      "Engineering: Computer Science & Engineering (rvrjcce.ac.in/CSE), CSE (AI & ML) (/xcsm), CSE (Data Science) (/CSD), CSE (IoT) (/CSO), Computer Science & Business Systems – powered by TCS (/CSBS), Artificial Intelligence (/AI), AI & Data Science (/AIDS), Quantum Computing (/QTC), Information Technology (/IT), Electronics & Communication Engineering (/ECE), Electrical & Electronics Engineering (/EEE), Mechanical Engineering (/ME), Civil Engineering (/CE), Chemical Engineering (/Chemical).\n\n" +
-      "Others: Computer Applications – MCA (/CA), Management Sciences – BBA & MBA (/MBA), Mathematics & Humanities (/mandh), Physics (/Physics), Chemistry (/Chemistry).",
+      "Current Undergraduate B.Tech programmes listed on the official Courses Offered page (12 programmes, rvrjcce.ac.in/xcourses.php):\n" +
+      "1. Quantum Computing (60)\n" +
+      "2. Artificial Intelligence (60)\n" +
+      "3. Artificial Intelligence and Data Science (60)\n" +
+      "4. Civil Engineering (120)\n" +
+      "5. Mechanical Engineering (120)\n" +
+      "6. Electronics & Communication Engineering (180)\n" +
+      "7. Computer Science & Engineering (300)\n" +
+      "8. Electrical & Electronics Engineering (120)\n" +
+      "9. Chemical Engineering (60)\n" +
+      "10. Information Technology (120)\n" +
+      "11. Computer Science & Engineering (AI & ML) (360)\n" +
+      "12. Computer Science & Engineering (Data Science) (180)\n\n" +
+      "UG Management: B.B.A. (60) — UG Total Intake: 1,800.\n" +
+      "PG Programmes (Total Intake: 216): M.C.A. (60), M.B.A. (120), and M.Tech in AI, Power System & Renewable Energy, Robotics & AI, Structural Engineering, VLSI, and AI & Data Science (6 each).\n\n" +
+      "Note: Separate legacy department pages for CSBS (/CSBS) and CSE-IoT (/CSO) remain online for existing/older batches, though they are not listed in the current 12-programme B.Tech intake table on xcourses.php. Basic science & humanities departments: Mathematics & Humanities (/mandh), Physics (/Physics), Chemistry (/Chemistry).",
     sourceLabel: "Official Programs Offered page",
     sourceUrl: "https://rvrjcce.ac.in/xcourses.php",
   },
@@ -317,11 +339,14 @@ export const KB: KbChunk[] = [
     id: "contact-location",
     topic: "Contact & Location",
     keywords: [
-      "contact", "address", "location", "where is the college", "phone", "email",
-      "helpline", "reach", "map", "chowdavaram", "guntur", "office timings",
+      "contact", "address", "location", "located", "where is", "where is the college",
+      "full name", "college name", "official name", "name of the college",
+      "phone", "email", "helpline", "reach", "map", "chowdavaram", "guntur",
+      "pincode", "pin code", "522019", "office timings", "andhra pradesh",
     ],
     answer:
-      "R.V.R. & J.C. College of Engineering (Autonomous) is located at Chandramoulipuram, Chowdavaram, Guntur – 522 019, Andhra Pradesh, India.\n\n" +
+      "Full official name: R.V.R. & J.C. College of Engineering (Autonomous)\n" +
+      "Location: Chandramoulipuram, Chowdavaram, Guntur – 522 019, Andhra Pradesh, India.\n\n" +
       "• College phone: 94910 73317 & 94910 73318 (also the admissions helpline)\n" +
       "• City office: R.V.R. & J.C. CoE City Office, Opposite Chinmaya Vidyalaya, S.V.N. Colony, Guntur – 522 006. Ph: 0863-2232505 (O), Fax: 0863-2350343\n" +
       "• Training & Placement: tpo@rvrjc.ac.in, +91 9491071947\n" +

@@ -1,17 +1,27 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { getStats } from "@/lib/riva-data";
-import { checkRateLimit, getClientIp, securityHeaders } from "@/lib/riva-security";
+import { checkDualRateLimit, securityHeaders } from "@/lib/riva-security";
 
 export const Route = createFileRoute("/api/public/stats")({
   server: {
     handlers: {
       GET: async ({ request }) => {
-        const ip = getClientIp(request);
-        const rl = checkRateLimit(`stats:${ip}`, 120, 60_000);
+        // Cacheable GET route: validate signed session cookie when present, never emit Set-Cookie.
+        const rl = checkDualRateLimit(request, {
+          routePrefix: "stats",
+          sessionLimit: 60,
+          ipAggregateLimit: 600,
+          ipInvalidCookieLimit: 10,
+          issueCookieOnMissing: false,
+        });
         if (!rl.allowed) {
           return new Response(JSON.stringify({ error: "Rate limit exceeded." }), {
             status: 429,
-            headers: securityHeaders({ "Retry-After": String(Math.ceil(rl.resetMs / 1000)) }),
+            headers: securityHeaders({
+              "Retry-After": String(Math.max(1, Math.ceil(rl.resetMs / 1000))),
+              "RateLimit-Limit": String(rl.limit),
+              "RateLimit-Remaining": "0",
+            }),
           });
         }
 

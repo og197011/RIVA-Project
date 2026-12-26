@@ -114,7 +114,7 @@ export function RivaAssistant({
 
   useEffect(() => {
     if (bodyRef.current) {
-      bodyRef.current.scrollTop = bodyRef.current.scrollHeight;
+      bodyRef.current.scrollTop = messages.length === 0 ? 0 : bodyRef.current.scrollHeight;
     }
   }, [messages, busy]);
 
@@ -145,7 +145,7 @@ export function RivaAssistant({
       role: "user",
       text: q,
     };
-    const nextHistory = [...messages, userMsg].slice(-8).map((m) => ({
+    const nextHistory = [...messages, userMsg].slice(-10).map((m) => ({
       role: m.role,
       text: m.text,
     }));
@@ -154,6 +154,7 @@ export function RivaAssistant({
     try {
       const res = await fetch("/api/public/ask", {
         method: "POST",
+        credentials: "same-origin",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ question: q, history: nextHistory }),
       });
@@ -222,7 +223,7 @@ export function RivaAssistant({
   }, [queuedPrompt]);
 
   const panelContent = (
-    <div className="flex h-full flex-col bg-white">
+    <div className="flex h-full w-full min-w-0 flex-col overflow-x-hidden bg-white">
       {/* Header */}
       <div className="flex shrink-0 items-center gap-2.5 bg-[#0d2a5c] px-4 py-3 text-white">
         <img
@@ -268,7 +269,7 @@ export function RivaAssistant({
       </div>
 
       {/* Body */}
-      <div ref={bodyRef} className="flex-1 overflow-y-auto p-4">
+      <div ref={bodyRef} className="min-w-0 flex-1 overflow-y-auto overflow-x-hidden p-4">
         {messages.length === 0 && (
           <div className="space-y-3">
             <div className="flex items-start gap-2.5">
@@ -317,7 +318,7 @@ export function RivaAssistant({
               className={`flex flex-col ${m.role === "user" ? "items-end" : "items-start"}`}
             >
               <div
-                className={`max-w-[90%] whitespace-pre-wrap rounded-2xl px-3.5 py-2.5 text-[13px] leading-relaxed ${
+                className={`min-w-0 max-w-[92%] whitespace-pre-wrap break-words [overflow-wrap:anywhere] rounded-2xl px-3.5 py-2.5 text-[13px] leading-relaxed ${
                   m.role === "user"
                     ? "rounded-br-sm bg-[#0d2a5c] text-white"
                     : m.error
@@ -548,14 +549,14 @@ export function RivaAssistant({
     <>
       {open && (
         <div
-          className="fixed inset-0 z-40 bg-[#091f45]/45 backdrop-blur-[1px]"
+          className="fixed inset-0 z-40 bg-[#091f45]/45 backdrop-blur-[1px] sm:pointer-events-none sm:bg-transparent sm:backdrop-blur-none"
           onClick={() => onOpenChange(false)}
         />
       )}
       <div
         role="dialog"
         aria-label="RIVA AI Assistant"
-        className={`fixed bottom-4 right-4 z-50 flex h-[76vh] max-h-[700px] w-[min(94vw,680px)] flex-col overflow-hidden rounded-2xl bg-white shadow-2xl transition-all duration-200 ${
+        className={`fixed inset-x-2 bottom-2 z-50 flex h-[82dvh] max-h-[700px] min-w-0 max-w-[calc(100vw-1rem)] flex-col overflow-hidden rounded-2xl bg-white shadow-2xl transition-all duration-200 sm:inset-x-auto sm:bottom-4 sm:right-4 sm:h-[76vh] sm:w-[min(94vw,680px)] ${
           open
             ? "pointer-events-auto translate-y-0 scale-100 opacity-100"
             : "pointer-events-none translate-y-4 scale-95 opacity-0"
