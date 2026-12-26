@@ -392,6 +392,17 @@ export function sanitizeInput(raw: string, maxLen = 600): string {
     .slice(0, maxLen);
 }
 
+/** Preserves newline boundaries needed for structured multi-turn history parsing while stripping all other control chars. */
+export function sanitizeHistoryText(raw: string, maxLen = 2500): string {
+  return String(raw ?? "")
+    .replace(/\r\n?/g, "\n")
+    .replace(/[\u0000-\u0009\u000b-\u001f\u007f]+/g, " ")
+    .replace(/[ \t]+/g, " ")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim()
+    .slice(0, maxLen);
+}
+
 const OFFICIAL_HOST_RE = /(^|\.)rvrjcce\.ac\.in$/i;
 const SAFE_EXTERNAL_HOSTS = new Set([
   "cets.apsche.ap.gov.in",

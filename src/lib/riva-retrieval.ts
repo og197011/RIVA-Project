@@ -224,17 +224,17 @@ export function normalizeSubjectCode(raw: string): string {
 export function extractSubjectCodes(text: string): Array<{ key: string; raw: string }> {
   const found = new Map<string, string>();
   const rx =
-    /\b(cspe|cssl|csoe|csmr|ecpe|eepe|itpe|mepe|cepe|chpe|cse|cs|ece|ec|eee|ee|it|me|ce|ch|cb|cd|cm|co|ca|mb|ms|ai|ad|qt|mc|pe|sl|bs|hs|es)\s*[-_.]?\s*(\d{1,3})([a-z]?)\b/gi;
+    /\b(cspe|cssl|csoe|csmr|ecpe|eepe|itpe|mepe|cepe|chpe|ecmc|ecsl|cse|cs|ece|ec|eee|ee|it|me|ce|ch|cb|cd|cm|co|ca|mb|ms|ai|ad|qt|qc|se|vl|mc|pe|sl|bs|hs|es)\s*[-_.]?\s*(\d{1,3})([a-z]?)\b/gi;
   let m: RegExpExecArray | null;
   while ((m = rx.exec(text)) !== null) {
     const letters = (m[1] ?? "").toUpperCase();
     const digits = m[2] ?? "";
     const suffix = (m[3] ?? "").toUpperCase();
-    // Avoid false positives like "IT 2" or "ME 1" or "CS 1"
-    if (["CS", "CSE", "IT", "ME", "CE", "EC", "ECE", "EE", "EEE", "AI", "CH"].includes(letters) && digits.length < 3) {
+    // Avoid false positives like "IT 2" or "ME 1" or "CS 1" or "SE 2"
+    if (["CS", "CSE", "IT", "ME", "CE", "EC", "ECE", "EE", "EEE", "AI", "CH", "QC", "SE", "VL", "MS", "CA", "AD", "CB", "CD", "CM", "CO"].includes(letters) && digits.length < 3) {
       continue;
     }
-    if (["PE", "SL", "MC", "CSPE", "CSSL"].includes(letters) && digits.length > 2) continue;
+    if (["PE", "SL", "MC", "ECMC", "ECSL", "CSPE", "CSSL"].includes(letters) && digits.length > 2) continue;
     const raw = `${letters}${digits}${suffix}`;
     const key = normalizeSubjectCode(raw);
     if (!found.has(key)) found.set(key, raw);

@@ -38,10 +38,17 @@ import { FAQ } from "@/lib/rvrjc-kb";
 import type { RivaStats } from "@/lib/riva-data";
 import type { NoticeItem } from "@/lib/riva-retrieval";
 
+const PREVIEW_LABEL =
+  (import.meta.env["VITE_RIVA_PREVIEW_LABEL"] as string | undefined) ?? "";
+
 export const Route = createFileRoute("/")({
   head: () => ({
     meta: [
-      { title: "RIVA — RVRJC Intelligent Virtual Assistant" },
+      {
+        title: PREVIEW_LABEL
+          ? `${PREVIEW_LABEL} | RIVA`
+          : "RIVA — RVRJC Intelligent Virtual Assistant",
+      },
       {
         name: "description",
         content:

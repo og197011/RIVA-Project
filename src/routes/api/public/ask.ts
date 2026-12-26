@@ -16,6 +16,8 @@ import {
   getRegulationClauses,
   getRetrievalIndex,
   getSemesterCatalogue,
+  getSemesterCoursesByCode,
+  getSemesterCoursesByRegCode,
   getStats,
   getStructuredSyllabi,
   getStructuredSyllabiByRegCode,
@@ -24,13 +26,12 @@ import { parseStructuredIntent } from "@/lib/riva-intent-v4";
 import {
   answerAcademicCalendar,
   answerCatalogueStats,
-  answerCombinedBookSubject,
   answerExamTimetables,
+  answerIndividualSubject,
   answerMiniAcademicQuestion,
   answerNavigationHelp,
   answerRegulationClause,
   answerSemesterCatalogue,
-  answerSyllabusStructured,
   detectSemesterBranch,
   tryAnswerSpecificFee,
 } from "@/lib/riva-answerers";
@@ -47,6 +48,7 @@ import {
   checkDualRateLimit,
   isPromptInjectionAttempt,
   safeExternalUrl,
+  sanitizeHistoryText,
   sanitizeInput,
   securityHeaders,
 } from "@/lib/riva-security";
@@ -152,16 +154,104 @@ function smallTalk(question: string): string | null {
   return null;
 }
 
+type ListedSemCourse = {
+  code: string;
+  title: string;
+  section: "theory" | "lab";
+};
+
 type ActiveDocState = {
   reg: string;
   code: string;
+  dept: string;
   prog: string;
   lastUnit: string;
   explainedUnits: string[];
-  activeKind: "syllabus" | "regulation" | "calendar" | "";
+  semReg: string;
+  semDept: string;
+  semProg: string;
+  semNumber: number | undefined;
+  semScope: "both" | "labs" | "theory_only";
+  semListedCourses: ListedSemCourse[];
+  pendingCode: string;
+  activeKind: "semester" | "syllabus" | "regulation" | "calendar" | "pending_reg" | "pending_sem" | "other" | "";
 };
 
 const UNIT_ORDER = ["UNIT I", "UNIT II", "UNIT III", "UNIT IV", "UNIT V", "UNIT VI"];
+
+const MINI_QA_PREFIX_RE =
+  /^(?:-\s*L\s*[—–-]\s*Lecture|SEC\s*[—–-]\s*Skill Enhancement|MC\s*[—–-]\s*Mandatory Course|Credits measure|A credit hour|A theory subject|A practical \(laboratory\) subject|A lecture period|A tutorial period|A practical period|(?:BS|ES|HS|PC|PE|OE|PR|SC)\s*(?:\/\s*[A-Z]+)?\s*[—–-]|MOOCs\s*[—–-]|\d+\/\d+\/\d+ means \d+ lecture)/i;
+
+const UNRELATED_ASSISTANT_RE =
+  /^(?:Namaste! I'm RIVA|Happy to help!|Bye!|I'm RIVA \(RVRJC|I couldn't find verified official RVRJC information matching that request|I can only answer using verified official RVRJC|📊 RIVA|📊 Available Official|📊 Official |🗓️ Official Examination|📢 Official Examination|Official (?:2026-27|BBA|M\.Tech|MBA|MCA) (?:Proposed )?(?:Category-B )?Tuition Fee|The official 2026-27 fee structure|Official autonomous semester examination results|Use the \*\*(?:Syllabus|Library|Notices|Regulations|Coverage)|Open the \*\*(?:Campus Map|Admissions)|Official placement drives|🏠)/i;
+
+function parseSemesterHeaderFromTurn(text: string): {
+  reg: string;
+  prog: string;
+  dept: string;
+  sem: number;
+  scope: "both" | "labs" | "theory_only";
+  courses: ListedSemCourse[];
+} | null {
+  const lines = text.split("\n");
+  const firstLine = (lines[0] ?? "").trim();
+  const hm = firstLine.match(/^(R\d{2})\s+[—–-]\s+(?:(M\.Tech|BBA|MBA|MCA)\s+)?([A-Z]+)\s+[—–-]\s+Semester\s+([1-8])$/i);
+  if (!hm?.[1] || !hm[3] || !hm[4]) return null;
+  const reg = hm[1].toUpperCase();
+  const progRaw = (hm[2] ?? "").toUpperCase();
+  const prog = progRaw === "M.TECH" ? "MTECH" : progRaw;
+  const dept = hm[3].toUpperCase();
+  const sem = Number(hm[4]);
+  let hasTheory = false;
+  let hasLab = false;
+  let curSec: "theory" | "lab" = "theory";
+  const courses: ListedSemCourse[] = [];
+  for (let i = 1; i < lines.length; i++) {
+    const ln = (lines[i] ?? "").trim();
+    if (ln === "Theory Subjects") {
+      hasTheory = true;
+      curSec = "theory";
+      continue;
+    }
+    if (ln === "Laboratories") {
+      hasLab = true;
+      curSec = "lab";
+      continue;
+    }
+    if (ln.startsWith("|")) {
+      const cells = ln.slice(1, -1).split("|").map((c) => c.trim());
+      if (cells.length >= 2 && cells[0] && cells[1] && !/^code$/i.test(cells[0]) && !/^[-:]+$/.test(cells[0])) {
+        courses.push({ code: cells[0].toUpperCase(), title: cells[1], section: curSec });
+      }
+      continue;
+    }
+    const bm = ln.match(/^-\s*([A-Z0-9/]+)\s+[—–-]\s+(.+)$/);
+    if (bm?.[1] && bm[2]) {
+      courses.push({ code: bm[1].toUpperCase(), title: bm[2].trim(), section: curSec });
+    }
+  }
+  const scope = hasTheory && hasLab ? "both" : hasLab ? "labs" : "theory_only";
+  return { reg, prog, dept, sem, scope, courses };
+}
+
+function emptyActiveState(): ActiveDocState {
+  return {
+    reg: "",
+    code: "",
+    dept: "",
+    prog: "",
+    lastUnit: "",
+    explainedUnits: [],
+    semReg: "",
+    semDept: "",
+    semProg: "",
+    semNumber: undefined,
+    semScope: "both",
+    semListedCourses: [],
+    pendingCode: "",
+    activeKind: "",
+  };
+}
 
 function nextUnitAfter(unitLabel: string, availableUnits: string[]): string | undefined {
   const pool = availableUnits.length > 0 ? availableUnits : UNIT_ORDER;
@@ -172,70 +262,139 @@ function nextUnitAfter(unitLabel: string, availableUnits: string[]): string | un
 }
 
 function recoverActiveDocFromHistory(history: TurnMsg[]): ActiveDocState {
-  let reg = "";
-  let code = "";
-  let prog = "";
-  let activeKind: ActiveDocState["activeKind"] = "";
-  // 1) Authoritatively pick the most recently DELIVERED document (never example codes inside error messages!)
+  const state = emptyActiveState();
+
+  // Walk backward from the most recent assistant message so context switches & unrelated topics break stale state!
   for (let i = history.length - 1; i >= 0; i--) {
     const turn = history[i];
     if (!turn || turn.role !== "assistant") continue;
-    const idMatch = turn.text.match(/Identifiers:\s*(R\d{2})\s*·[^·\n]+·\s*([A-Z]{2,5}\d{3}[A-Z]?)\b/);
-    if (idMatch?.[1] && idMatch?.[2]) {
-      reg = idMatch[1].toUpperCase();
-      code = idMatch[2].toUpperCase();
-      activeKind = "syllabus";
+    const text = turn.text.trim();
+
+    // 0) Mini academic definitions (L/T/P, SEC, MC, etc.) are transparent — do NOT wipe active context!
+    if (MINI_QA_PREFIX_RE.test(text)) continue;
+
+    // 1) Semester catalogue turn
+    const semParsed = parseSemesterHeaderFromTurn(text);
+    if (semParsed) {
+      state.activeKind = "semester";
+      state.semReg = semParsed.reg;
+      state.semProg = semParsed.prog;
+      state.semDept = semParsed.dept;
+      state.semNumber = semParsed.sem;
+      state.semScope = semParsed.scope;
+      state.semListedCourses = semParsed.courses;
+      return state;
+    }
+
+    // 2) Delivered individual subject / syllabus turn
+    const idMatch = text.match(/Identifiers:\s*(R\d{2})\s*·\s*([A-Z]+)\s*·\s*([A-Z0-9/]+)\b/);
+    if (idMatch?.[1] && idMatch[2] && idMatch[3]) {
+      state.reg = idMatch[1].toUpperCase();
+      state.dept = idMatch[2].toUpperCase();
+      state.code = idMatch[3].toUpperCase();
+      state.activeKind = "syllabus";
       break;
     }
-    const regOnlyMatch = turn.text.match(/Identifiers:\s*(R\d{2})\s*·\s*(BTECH|BBA|MTECH|MCA|MBA)\s*·\s*Regulation/i);
+
+    // 3) Delivered regulation booklet turn
+    const regOnlyMatch = text.match(/Identifiers:\s*(R\d{2})\s*·\s*(BTECH|BBA|MTECH|MCA|MBA)\s*·\s*Regulation/i);
     if (regOnlyMatch?.[1]) {
-      reg = regOnlyMatch[1].toUpperCase();
-      prog = (regOnlyMatch[2] || "").toUpperCase();
-      activeKind = "regulation";
-      break;
+      state.reg = regOnlyMatch[1].toUpperCase();
+      state.prog = (regOnlyMatch[2] || "").toUpperCase();
+      state.activeKind = "regulation";
+      return state;
     }
-    const calMatch = turn.text.match(/Official Academic Calendar\s+(20\d{2}-\d{2}):\s*(R\d{2})\s+([A-Za-z]+)\s+((?:I|II|III|IV)\s+Year)\s*\((Odd|Even)/i);
+
+    // 4) Delivered academic calendar turn
+    const calMatch = text.match(/Official Academic Calendar\s+(20\d{2}-\d{2}):\s*(R\d{2})\s+([A-Za-z]+)\s+((?:I|II|III|IV)\s+Year)\s*\((Odd|Even)/i);
     if (calMatch?.[2]) {
-      reg = calMatch[2].toUpperCase();
-      activeKind = "calendar";
-      break;
+      state.reg = calMatch[2].toUpperCase();
+      state.activeKind = "calendar";
+      return state;
+    }
+
+    // 5) Pending clarification for missing regulation on a specific subject code
+    const pendReg = text.match(/^Which regulation do you need for ([A-Z0-9/]+)\?/i);
+    if (pendReg?.[1]) {
+      state.pendingCode = pendReg[1].toUpperCase();
+      state.activeKind = "pending_reg";
+      return state;
+    }
+
+    // 6) Pending clarification for missing parameter(s) on a semester catalogue query
+    if (/^Please specify the (?:regulation|department|semester)/i.test(text)) {
+      const prevUser = history[i - 1];
+      if (prevUser?.role === "user") {
+        const up = parseStructuredIntent(prevUser.text);
+        state.semReg = normalizeRegulation(prevUser.text);
+        state.semDept = detectSemesterBranch(prevUser.text).branch;
+        state.semNumber = up.semesterNumber;
+        state.semProg = detectProgramme(prevUser.text);
+        state.activeKind = "pending_sem";
+        return state;
+      }
+    }
+
+    // 7) Honest unavailability for a semester query keeps semester context? Wait:
+    //    e.g. R24 CSE 4th sem -> "What about R20?" (unavailable) -> "What about R24 again?"
+    //    Check if assistant explicitly answered "Verified R20 CSE Semester 4 catalogue information is currently unavailable."
+    const unavailSem = text.match(/^Verified\s+(R\d{2})\s+(?:(M\.Tech)\s+)?([A-Z]+)\s+Semester\s+([1-8])\s+catalogue information is currently unavailable/i);
+    if (unavailSem?.[1] && unavailSem[3] && unavailSem[4]) {
+      state.activeKind = "semester";
+      state.semReg = unavailSem[1].toUpperCase();
+      state.semProg = unavailSem[2] ? "MTECH" : "";
+      state.semDept = unavailSem[3].toUpperCase();
+      state.semNumber = Number(unavailSem[4]);
+      state.semScope = "both";
+      return state;
+    }
+
+    // 8) Explicit unrelated institutional topic -> break stale academic inheritance!
+    if (UNRELATED_ASSISTANT_RE.test(text) || /KB-|Official (?:Admission|Hostel|Transport|Facilities|Campus)/i.test(text)) {
+      state.activeKind = "other";
+      return state;
+    }
+    // Check known KB answer openings (hostel, bus, admissions, placements, campus)
+    if (/\b(hostel|bus routes?|convener quota|ap eapcet|ecet|chowdavaram|campus map|tuition fee|placement)\b/i.test(text) && !/\bsyllabus\b/i.test(text)) {
+      state.activeKind = "other";
+      return state;
     }
   }
-  // 2) Fallback: only check user turns containing an explicit reg + single code if no delivered doc exists yet
-  if (!reg) {
+
+  // Fallback: only if NO substantive assistant turn existed, inspect user turns for explicit reg + single code
+  if (!state.activeKind) {
     for (let i = history.length - 1; i >= 0; i--) {
       const turn = history[i];
       if (!turn || turn.role !== "user") continue;
       const r = normalizeRegulation(turn.text);
       const cs = extractSubjectCodes(turn.text);
       if (r && cs.length === 1 && cs[0]) {
-        reg = r;
-        code = cs[0].raw;
-        activeKind = "syllabus";
+        state.reg = r;
+        state.code = cs[0].raw;
+        state.activeKind = "syllabus";
         break;
       }
     }
   }
-  if (!reg || !code) return { reg, code: "", prog, lastUnit: "", explainedUnits: [], activeKind };
+  if (!state.reg || !state.code) return state;
 
-  // 3) Track which units of THIS exact active document were already explained
-  let lastUnit = "";
+  // Track which units of THIS exact active document were already explained
   const explainedSet = new Set<string>();
   for (let i = history.length - 1; i >= 0; i--) {
     const turn = history[i];
     if (!turn || turn.role !== "assistant") continue;
-    const idMatch = turn.text.match(/Identifiers:\s*(R\d{2})\s*·[^·\n]+·\s*([A-Z]{2,5}\d{3}[A-Z]?)\b/);
+    const idMatch = turn.text.match(/Identifiers:\s*(R\d{2})\s*·[^·\n]+·\s*([A-Z0-9/]+)\b/);
     if (!idMatch?.[1] || !idMatch?.[2]) continue;
-    if (idMatch[1].toUpperCase() !== reg || idMatch[2].toUpperCase() !== code) continue;
+    if (idMatch[1].toUpperCase() !== state.reg || idMatch[2].toUpperCase() !== state.code) continue;
     const unitHdr = turn.text.match(/\b(UNIT\s+(?:IV|III|II|I|V|VI))\s+[—–-]\s+/i);
     if (unitHdr?.[1]) {
       const u = unitHdr[1].toUpperCase().replace(/\s+/g, " ");
-      if (!lastUnit) lastUnit = u;
+      if (!state.lastUnit) state.lastUnit = u;
       explainedSet.add(u);
     }
   }
-  const explainedUnits = UNIT_ORDER.filter((u) => explainedSet.has(u));
-  return { reg, code, prog, lastUnit, explainedUnits, activeKind };
+  state.explainedUnits = UNIT_ORDER.filter((u) => explainedSet.has(u));
+  return state;
 }
 
 function filterNegatedTokens(question: string, regs: string[], codes: Array<{ key: string; raw: string }>) {
@@ -380,7 +539,7 @@ export const Route = createFileRoute("/api/public/ask")({
               .slice(-10)
               .map((m): TurnMsg => ({
                 role: m.role === "user" ? "user" : "assistant",
-                text: sanitizeInput(typeof m.text === "string" ? m.text : "", 1500),
+                text: sanitizeHistoryText(typeof m.text === "string" ? m.text : "", 2500),
               }))
               .filter((m) => m.text.length > 0);
           }
@@ -492,24 +651,223 @@ export const Route = createFileRoute("/api/public/ask")({
           codes.length === 1 &&
           Boolean(active.code && codes[0] && normalizeSubjectCode(active.code) === codes[0].key);
 
+        const wordCount = question.split(/\s+/).filter(Boolean).length;
+        const explicitSemBranch = detectSemesterBranch(question);
+        const isUnrelatedIntent =
+          parsed.intent === "out_of_domain" ||
+          parsed.intent === "catalogue_stats" ||
+          parsed.intent === "navigation_help" ||
+          parsed.intent === "academic_calendar_query" ||
+          parsed.intent === "exam_timetable_query" ||
+          parsed.intent === "regulation_qa" ||
+          parsed.intent === "notice_query" ||
+          parsed.intent === "mini_academic_qa" ||
+          /\b(fee|fees|tuition|hostel|bus|transport|admission|placement|campus\s+map|results?)\b/i.test(question);
+
+        let effectiveDeptForSubject = branch || explicitSemBranch.branch;
+        let resolvedFromListNote: string | undefined;
+        let effectiveLastUnit = active.lastUnit;
+        let effectiveExplainedUnits = active.explainedUnits;
+        let forceSemesterFollowup = false;
+        let semScopeOverride: "labs" | "both" | "theory_only" | undefined;
+        let semEffReg = reg;
+        let semEffBranch = explicitSemBranch.branch;
+        let semEffSem = parsed.semesterNumber;
+        let semEffProg = prog;
+
+        // A) Bare regulation reply to pending clarification ("Which regulation do you need for CS221?")
+        if (active.activeKind === "pending_reg" && active.pendingCode && codes.length === 0 && reg && !isUnrelatedIntent && parsed.intent !== "semester_catalogue") {
+          codes = [{ key: normalizeSubjectCode(active.pendingCode), raw: active.pendingCode }];
+          effectiveLastUnit = "";
+          effectiveExplainedUnits = [];
+        }
+
+        // B) Ordinal reference from previous semester list ("Explain the second one", "First lab PDF", "3rd subject credits")
         if (
+          active.activeKind === "semester" &&
+          codes.length === 0 &&
+          parsed.ordinalRef &&
+          !isUnrelatedIntent
+        ) {
+          const pool = parsed.ordinalRef.section
+            ? active.semListedCourses.filter((c) => c.section === parsed.ordinalRef!.section)
+            : active.semListedCourses;
+          if (pool.length === 0) {
+            return respond({
+              schemaVersion: "4.1.0",
+              ok: true,
+              status: "clarification_needed",
+              query: question,
+              clarification: `No ${parsed.ordinalRef.section === "lab" ? "laboratories" : "courses"} were listed in the previous message.`,
+              answer: `No ${parsed.ordinalRef.section === "lab" ? "laboratories" : "courses"} were listed in the previous response to refer to.`,
+              answerFound: false,
+              documentMatched: false,
+              mode: "rvrjc",
+              reason: "ordinal_reference_empty_list",
+              confidence: 0,
+            });
+          }
+          const pickIdx = parsed.ordinalRef.index === -1 ? pool.length - 1 : parsed.ordinalRef.index;
+          const picked = pool[pickIdx];
+          if (!picked) {
+            return respond({
+              schemaVersion: "4.1.0",
+              ok: true,
+              status: "clarification_needed",
+              query: question,
+              clarification: `The previous list only has ${pool.length} ${parsed.ordinalRef.section === "lab" ? "laboratory" : "course"} item(s) (1 to ${pool.length}).`,
+              answer: `The previous list only has ${pool.length} item${pool.length === 1 ? "" : "s"} (1 to ${pool.length}). Please choose a valid position or enter the subject code.`,
+              answerFound: false,
+              documentMatched: false,
+              mode: "rvrjc",
+              reason: "ordinal_reference_out_of_range",
+              confidence: 0,
+            });
+          }
+          // Expand slash-shared codes to first constituent prefix when indexing
+          const rawCodePick = picked.code.includes("/")
+            ? picked.code.replace(/^([A-Z]+)\/.*?(\d{2,3}[A-Z]?)$/, "$1$2")
+            : picked.code;
+          codes = [{ key: normalizeSubjectCode(rawCodePick), raw: picked.code }];
+          reg = reg || active.semReg;
+          effectiveDeptForSubject = active.semDept;
+          prog = prog || active.semProg;
+          effectiveLastUnit = "";
+          effectiveExplainedUnits = [];
+          resolvedFromListNote = `Resolved from previous list: ${picked.code} — ${picked.title}`;
+        }
+
+        // C) Semester follow-up ("Only labs?", "And labs?", "With credits?", "What about 5th sem?", "What about 5th?", "Now R24 CS 4th sem.", "What about ECE?")
+        const asksSemRefinementWords =
+          /\b(?:with|include|show|add|also)\s+(?:the\s+)?(?:credits?|periods?|l\s*[/\-]\s*t\s*[/\-]\s*p|ltp)\b/i.test(question) ||
+          /^\s*(?:credits?|periods?|l\s*[/\-]\s*t\s*[/\-]\s*p|ltp|with\s+credits?|with\s+periods?|periods?\s+(?:and|&)\s+credits?|credits?\s+(?:and|&)\s+periods?|all|both|labs?|only\s+labs?|theory|only\s+theory)\s*[.?!]*$/i.test(question);
+        const isShortBranchOrRegSwitch =
+          wordCount <= 6 && (Boolean(explicitSemBranch.branch) || Boolean(reg)) && !parsed.unitNumber && !parsed.unitFollowupMode && parsed.syllabusSection === "overview";
+
+        if (
+          active.activeKind === "semester" &&
+          codes.length === 0 &&
+          !parsed.ordinalRef &&
+          !isUnrelatedIntent &&
+          (
+            parsed.intent === "semester_catalogue" ||
+            parsed.semesterNumber !== undefined ||
+            parsed.contextualSemOrdinal !== undefined ||
+            parsed.semesterScopeExplicit === true ||
+            asksSemRefinementWords ||
+            isShortBranchOrRegSwitch
+          )
+        ) {
+          forceSemesterFollowup = true;
+          semEffReg = reg || active.semReg;
+          semEffBranch = explicitSemBranch.branch || active.semDept;
+          semEffSem = parsed.semesterNumber ?? parsed.contextualSemOrdinal ?? active.semNumber;
+          const switchedRegOrDept =
+            (Boolean(reg) && reg !== active.semReg) ||
+            (Boolean(explicitSemBranch.branch) && explicitSemBranch.branch !== active.semDept);
+          semEffProg = prog || (switchedRegOrDept ? "" : active.semProg);
+          const switchedSem =
+            (parsed.semesterNumber !== undefined && parsed.semesterNumber !== active.semNumber) ||
+            (parsed.contextualSemOrdinal !== undefined && parsed.contextualSemOrdinal !== active.semNumber);
+
+          if (parsed.semesterScopeExplicit && parsed.semesterScope) {
+            semScopeOverride = parsed.semesterScope === "subjects" ? "both" : parsed.semesterScope;
+          } else if (switchedRegOrDept || switchedSem) {
+            semScopeOverride = "both";
+          } else {
+            semScopeOverride = active.semScope;
+          }
+        } else if (
+          active.activeKind === "syllabus" &&
+          codes.length === 0 &&
+          !parsed.ordinalRef &&
+          !isUnrelatedIntent &&
+          (parsed.semesterNumber !== undefined || parsed.contextualSemOrdinal !== undefined)
+        ) {
+          forceSemesterFollowup = true;
+          semEffReg = reg || active.reg;
+          semEffBranch = explicitSemBranch.branch || active.dept;
+          semEffSem = parsed.semesterNumber ?? parsed.contextualSemOrdinal;
+          semEffProg = prog || (semEffReg !== active.reg ? "" : active.prog);
+          semScopeOverride = parsed.semesterScopeExplicit && parsed.semesterScope
+            ? (parsed.semesterScope === "subjects" ? "both" : parsed.semesterScope)
+            : "both";
+        } else if (active.activeKind === "pending_sem" && codes.length === 0 && !isUnrelatedIntent) {
+          if (parsed.intent === "semester_catalogue" || parsed.semesterNumber !== undefined || parsed.contextualSemOrdinal !== undefined || explicitSemBranch.branch || reg) {
+            forceSemesterFollowup = true;
+            semEffReg = reg || active.semReg;
+            semEffBranch = explicitSemBranch.branch || active.semDept;
+            semEffSem = parsed.semesterNumber ?? parsed.contextualSemOrdinal ?? active.semNumber;
+            semEffProg = prog || active.semProg;
+            semScopeOverride = parsed.semesterScopeExplicit && parsed.semesterScope
+              ? (parsed.semesterScope === "subjects" ? "both" : parsed.semesterScope)
+              : "both";
+          }
+        }
+
+        // D) Individual subject follow-ups ("How many credits?", "Periods per week?", "L/T/P?", "Which semester?", "Which branch?", "Give me its PDF.", "Show Unit 2.", "Continue.")
+        const isBareSubjectAttrFollowup =
+          active.activeKind === "syllabus" &&
+          Boolean(active.code) &&
+          codes.length === 0 &&
+          !forceSemesterFollowup &&
+          !isUnrelatedIntent &&
+          parsed.intent !== "semester_catalogue" &&
+          (
+            (parsed.subjectField !== undefined && ["credits", "periods", "credits_and_periods", "semester", "branch", "title", "pdf"].includes(parsed.subjectField)) ||
+            parsed.referencesPreviousDoc ||
+            Boolean(parsed.unitFollowupMode) ||
+            Boolean(parsed.unitNumber) ||
+            (parsed.syllabusSection !== undefined && parsed.syllabusSection !== "overview") ||
+            (wordCount <= 4 && Boolean(reg) && !explicitSemBranch.branch)
+          );
+
+        if (
+          isBareSubjectAttrFollowup ||
           parsed.referencesPreviousDoc ||
           parsed.unitFollowupMode ||
           (parsed.intent === "course_content_query" && parsed.syllabusSection !== "overview")
         ) {
-          if (codes.length === 0 && active.code && parsed.intent !== "regulation_qa" && parsed.intent !== "academic_calendar_query") {
+          if (
+            codes.length === 0 &&
+            active.activeKind === "syllabus" &&
+            active.code &&
+            !forceSemesterFollowup &&
+            parsed.intent !== "regulation_qa" &&
+            parsed.intent !== "academic_calendar_query" &&
+            parsed.intent !== "mini_academic_qa"
+          ) {
             codes = [{ key: normalizeSubjectCode(active.code), raw: active.code }];
           }
           const isActiveDocFollowup =
             codes.length === 1 &&
             Boolean(active.code && codes[0] && normalizeSubjectCode(active.code) === codes[0].key);
-          if (!reg && active.reg && (isActiveDocFollowup || explicitCodeMatchesActive || (parsed.intent === "regulation_qa" && active.activeKind === "regulation"))) {
-            reg = active.reg;
-            if (!prog && active.prog && parsed.intent === "regulation_qa") prog = active.prog;
+          const switchedReg = Boolean(reg) && Boolean(active.reg) && reg !== active.reg;
+          if (switchedReg) {
+            // Explicit regulation change overrides active reg & clears stale unit state!
+            effectiveLastUnit = "";
+            effectiveExplainedUnits = [];
+            effectiveDeptForSubject = branch || explicitSemBranch.branch;
+          } else {
+            if (!reg && active.reg && (isActiveDocFollowup || explicitCodeMatchesActive || (parsed.intent === "regulation_qa" && active.activeKind === "regulation"))) {
+              reg = active.reg;
+              if (!prog && active.prog && parsed.intent === "regulation_qa") prog = active.prog;
+            }
+            if (!effectiveDeptForSubject && isActiveDocFollowup && active.dept) {
+              effectiveDeptForSubject = active.dept;
+            }
           }
         }
 
-        if (parsed.switchesSubject && codes.length === 1 && !reg && active.reg) {
+        // E) Subject switching within same conversation ("Switch to CS225", "What about CS223?")
+        if (codes.length === 1 && active.code && normalizeSubjectCode(active.code) !== codes[0]!.key) {
+          effectiveLastUnit = "";
+          effectiveExplainedUnits = [];
+          if (!reg && active.reg && (parsed.switchesSubject || /\b(what\s+about|how\s+about|and|now)\b/i.test(question))) {
+            reg = active.reg;
+            inheritedRegAssumption = `Continuing under regulation ${active.reg} from your previous question in this conversation.`;
+          }
+        } else if (parsed.switchesSubject && codes.length === 1 && !reg && active.reg) {
           reg = active.reg;
           inheritedRegAssumption = `Continuing under regulation ${active.reg} from your previous question in this conversation.`;
         }
@@ -577,7 +935,8 @@ export const Route = createFileRoute("/api/public/ask")({
         // Lazy per-intent dataset loading (avoids eagerly fetching/parsing all 17.23 MB on cold start!)
 
         // Short academic terminology questions (zero dataset fetch, concise direct answer!)
-        if (parsed.intent === "mini_academic_qa") {
+        // When an active subject exists and user sends bare "L/T/P?" or "Credits?" without definitional words, Step D already handled it!
+        if (parsed.intent === "mini_academic_qa" && !forceSemesterFollowup && codes.length === 0) {
           return respond({
             schemaVersion: "4.1.0",
             ok: true,
@@ -599,8 +958,8 @@ export const Route = createFileRoute("/api/public/ask")({
           });
         }
 
-        // Semester-wise subject & laboratory catalogue (lazy-loads only 442 KB semester_catalogue.json!)
-        if (parsed.intent === "semester_catalogue") {
+        // Semester-wise subject & laboratory catalogue (lazy-loads only 520 KB semester_catalogue.json!)
+        if ((parsed.intent === "semester_catalogue" || forceSemesterFollowup) && codes.length === 0) {
           if (finalRegs.length >= 2) {
             return respond({
               schemaVersion: "4.1.0",
@@ -617,13 +976,26 @@ export const Route = createFileRoute("/api/public/ask")({
             });
           }
           const semEntries = await getSemesterCatalogue(request);
-          const semBranch = detectSemesterBranch(question);
+          const semBranch = forceSemesterFollowup
+            ? { branch: semEffBranch, multiple: explicitSemBranch.multiple }
+            : explicitSemBranch;
+          const intentForSem = forceSemesterFollowup && semEffSem !== undefined
+            ? { ...parsed, semesterNumber: semEffSem }
+            : parsed;
           return respond({
             schemaVersion: "4.1.0",
             ok: true,
             query: question,
             mode: "rvrjc",
-            ...answerSemesterCatalogue(parsed, reg, semBranch.branch, semBranch.multiple, prog, semEntries),
+            ...answerSemesterCatalogue(
+              intentForSem,
+              forceSemesterFollowup ? semEffReg : reg,
+              semBranch.branch,
+              semBranch.multiple,
+              forceSemesterFollowup ? semEffProg : prog,
+              semEntries,
+              semScopeOverride ? { scopeOverride: semScopeOverride } : {},
+            ),
           });
         }
 
@@ -670,150 +1042,118 @@ export const Route = createFileRoute("/api/public/ask")({
           });
         }
 
-        // Single exact subject code with regulation: O(1) Map lookup (skips 7.22 MB retrieval_index.json!)
+        // Single exact subject code with regulation: O(1) Map lookup across syllabus, combined booklets & semester_catalogue!
         const isLabRequest = /\b(lab|labs|laboratory|practical|practicals|experiments?)\b/i.test(question);
+        const isTheoryRequest = /\btheory\b/i.test(question);
         const isQbRequest = /\b(question\s*bank|model\s*question|model\s*paper|question\s*paper|previous\s*paper)\b/i.test(question);
         if (codes.length === 1 && !isQbRequest && parsed.intent !== "comparison") {
           const codeObj = codes[0]!;
           if (reg) {
-            // 1) Try standalone structured syllabus first via Map index
-            let stdMatches = (await getStructuredSyllabiByRegCode(request, reg, codeObj.key)).slice();
-            if (isLabRequest) {
-              stdMatches = stdMatches.filter((s) => s.lab);
-            } else if (/\btheory\b/i.test(question)) {
-              stdMatches = stdMatches.filter((s) => !s.lab);
-            }
-            if (branch && stdMatches.length > 1) {
-              const bf = stdMatches.filter((s) => s.dept === branch);
-              if (bf.length > 0) stdMatches = bf;
-            }
-            if (stdMatches.length > 0) {
-              const chosen = stdMatches[0]!;
-              const safePdf = safeExternalUrl(chosen.url);
-              let resolvedUnitLabel: string | undefined;
-              if (parsed.unitFollowupMode === "next") {
-                const avail = chosen.units.map((u) => u.unit);
-                const nextU = nextUnitAfter(active.lastUnit, avail);
-                if (!nextU) {
-                  return respond({
-                    schemaVersion: "4.1.0",
-                    ok: true,
-                    status: "ready",
-                    query: question,
-                    answer:
-                      `📄 ${chosen.title}\nIdentifiers: ${[chosen.reg, chosen.dept, chosen.code, chosen.lab ? "Lab Syllabus" : "Syllabus"].join(" · ")}\n\n` +
-                      `You have already reached the final unit (${active.lastUnit}) of this syllabus. Available units:\n` +
-                      chosen.units.map((u) => `• ${u.unit}: ${u.heading}`).join("\n"),
-                    answerFound: true,
-                    documentMatched: true,
-                    mode: "rvrjc",
-                    sourceLabel: `⬇️ Official PDF (${chosen.reg} ${chosen.code})`,
-                    sourceUrl: safePdf || safeExternalUrl(chosen.src),
-                    pdfUrl: safePdf,
-                    source: {
-                      id: chosen.id,
-                      title: chosen.title,
-                      category: "syllabi",
-                      documentType: chosen.lab ? "Lab Syllabus" : "Syllabus",
-                      department: chosen.dept,
-                      regulation: chosen.reg,
-                      subjectCode: chosen.code,
-                      year: "",
-                      format: "pdf",
-                      verificationStatus: "verified_official",
-                      publicationDate: "",
-                      pdfUrl: safePdf,
-                      sourcePage: safeExternalUrl(chosen.src),
-                    },
-                    reason: "syllabus_already_at_final_unit",
-                    confidence: 0.96,
-                  });
-                }
-                resolvedUnitLabel = nextU;
-              } else if (parsed.unitFollowupMode === "simplify") {
-                resolvedUnitLabel = parsed.unitNumber === "LAST"
-                  ? chosen.units[chosen.units.length - 1]?.unit
-                  : parsed.unitNumber
-                    ? `UNIT ${parsed.unitNumber}`
-                    : active.lastUnit || chosen.units[0]?.unit;
-              }
+            const [stdMatches, combMatches, semMatches] = await Promise.all([
+              getStructuredSyllabiByRegCode(request, reg, codeObj.key),
+              getCombinedSubjectsByRegCode(request, reg, codeObj.key),
+              getSemesterCoursesByRegCode(request, reg, codeObj.key),
+            ]);
 
-              const answerText = answerSyllabusStructured(chosen, parsed, {
-                ...(resolvedUnitLabel ? { resolvedUnitLabel } : {}),
-                ...(parsed.unitFollowupMode === "remaining" ? { excludeUnits: active.explainedUnits } : {}),
+            // Resolve "next unit" / "already at final unit" cleanly when standalone syllabus exists
+            let resolvedUnitLabel: string | undefined;
+            const stdFiltered = (isLabRequest ? stdMatches.filter((s) => s.lab) : isTheoryRequest ? stdMatches.filter((s) => !s.lab) : stdMatches)
+              .filter((s) => !effectiveDeptForSubject || s.dept === effectiveDeptForSubject || stdMatches.every((x) => x.dept !== effectiveDeptForSubject));
+            const chosenForUnit = stdFiltered[0];
+            if (chosenForUnit && parsed.unitFollowupMode === "next") {
+              const avail = chosenForUnit.units.map((u) => u.unit);
+              const nextU = nextUnitAfter(effectiveLastUnit, avail);
+              if (!nextU) {
+                const safePdf = safeExternalUrl(chosenForUnit.url);
+                return respond({
+                  schemaVersion: "4.1.0",
+                  ok: true,
+                  status: "ready",
+                  query: question,
+                  answer:
+                    `📄 ${chosenForUnit.title}\nIdentifiers: ${[chosenForUnit.reg, chosenForUnit.dept, chosenForUnit.code, chosenForUnit.lab ? "Lab Syllabus" : "Syllabus"].join(" · ")}\n\n` +
+                    `You have already reached the final unit (${effectiveLastUnit}) of this syllabus. Available units:\n` +
+                    chosenForUnit.units.map((u) => `• ${u.unit}: ${u.heading}`).join("\n"),
+                  answerFound: true,
+                  documentMatched: true,
+                  mode: "rvrjc",
+                  sourceLabel: `⬇️ Official PDF (${chosenForUnit.reg} ${chosenForUnit.code})`,
+                  sourceUrl: safePdf || safeExternalUrl(chosenForUnit.src),
+                  pdfUrl: safePdf,
+                  source: {
+                    id: chosenForUnit.id,
+                    title: chosenForUnit.title,
+                    category: "syllabi",
+                    documentType: chosenForUnit.lab ? "Lab Syllabus" : "Syllabus",
+                    department: chosenForUnit.dept,
+                    regulation: chosenForUnit.reg,
+                    subjectCode: chosenForUnit.code,
+                    year: "",
+                    format: "pdf",
+                    verificationStatus: "verified_official",
+                    publicationDate: "",
+                    pdfUrl: safePdf,
+                    sourcePage: safeExternalUrl(chosenForUnit.src),
+                  },
+                  reason: "syllabus_already_at_final_unit",
+                  confidence: 0.96,
+                });
+              }
+              resolvedUnitLabel = nextU;
+            } else if (chosenForUnit && parsed.unitFollowupMode === "simplify") {
+              resolvedUnitLabel = parsed.unitNumber === "LAST"
+                ? chosenForUnit.units[chosenForUnit.units.length - 1]?.unit
+                : parsed.unitNumber
+                  ? `UNIT ${parsed.unitNumber}`
+                  : effectiveLastUnit || chosenForUnit.units[0]?.unit;
+            }
+
+            const subjAns = answerIndividualSubject({
+              reg,
+              codeKey: codeObj.key,
+              codeRaw: codeObj.raw,
+              branch: effectiveDeptForSubject,
+              prog,
+              intent: parsed,
+              isLabRequest,
+              isTheoryRequest,
+              stdMatches,
+              combMatches,
+              semMatches,
+              ...(resolvedUnitLabel ? { resolvedUnitLabel } : {}),
+              ...(parsed.unitFollowupMode === "remaining" ? { excludeUnits: effectiveExplainedUnits } : {}),
+              ...(inheritedRegAssumption ? { assumptionNote: inheritedRegAssumption } : {}),
+              ...(resolvedFromListNote ? { resolvedFromListNote } : {}),
+              opts: {
                 ...(parsed.unitFollowupMode === "simplify" ? { simplify: true } : {}),
                 ...(parsed.unitFollowupMode === "source_attribution" ? { sourceOnly: true } : {}),
                 ...(parsed.unitFollowupMode === "original_pdf" ? { originalPdfOnly: true } : {}),
-                ...(inheritedRegAssumption ? { assumptionNote: inheritedRegAssumption } : {}),
-              });
-
-              return respond({
-                schemaVersion: "4.1.0",
-                ok: true,
-                status: "ready",
-                query: question,
-                answer: answerText,
-                answerFound: true,
-                documentMatched: true,
-                mode: "rvrjc",
-                sourceLabel: `⬇️ Official PDF (${chosen.reg} ${chosen.code})`,
-                sourceUrl: safePdf || safeExternalUrl(chosen.src),
-                pdfUrl: safePdf,
-                source: {
-                  id: chosen.id,
-                  title: chosen.title,
-                  category: "syllabi",
-                  documentType: chosen.lab ? "Lab Syllabus" : "Syllabus",
-                  department: chosen.dept,
-                  regulation: chosen.reg,
-                  subjectCode: chosen.code,
-                  year: "",
-                  format: "pdf",
-                  verificationStatus: "verified_official",
-                  publicationDate: "",
-                  pdfUrl: safePdf,
-                  sourcePage: safeExternalUrl(chosen.src),
-                },
-                ...(inheritedRegAssumption ? { assumptions: [inheritedRegAssumption] } : {}),
-                reason: parsed.unitFollowupMode
-                  ? `exact_syllabus_followup_${parsed.unitFollowupMode}`
-                  : parsed.syllabusSection && parsed.syllabusSection !== "overview"
-                    ? `exact_syllabus_${parsed.syllabusSection}`
-                    : "exact_reg_code_type_match",
-                confidence: 0.98,
-              });
-            }
-
-            // 2) Try combined scheme & syllabus booklets via Map index (R20, R18, R16, R12, PG)
-            let combMatches = (await getCombinedSubjectsByRegCode(request, reg, codeObj.key)).slice();
-            if (isLabRequest) combMatches = combMatches.filter((c) => c.lab);
-            if (branch && combMatches.length > 1) {
-              const bf = combMatches.filter((c) => c.dept === branch);
-              if (bf.length > 0) combMatches = bf;
-            }
-            if (combMatches.length > 0) {
-              combMatches.sort((a, b) => Number(b.has_units) - Number(a.has_units) || (a.dept === "CSE" ? -1 : 1));
+              },
+            });
+            if (subjAns) {
               return respond({
                 schemaVersion: "4.1.0",
                 ok: true,
                 query: question,
                 mode: "rvrjc",
-                ...answerCombinedBookSubject(combMatches[0]!),
+                ...subjAns,
               });
             }
           } else {
-            // Missing regulation — list ALL regulations truthfully (both standalone AND combined books!)
-            const [catMissing, combMissing] = await Promise.all([
+            // Missing regulation — list ALL regulations truthfully (standalone, combined booklets, AND official semester schemes!)
+            const [catMissing, combMissing, semMissing] = await Promise.all([
               getCatalogue(request),
               getCombinedSubjects(request),
+              getSemesterCoursesByCode(request, codeObj.key),
             ]);
             const regsStandalone = catMissing
               .filter((c) => c.avail === "available" && normalizeSubjectCode(c.code) === codeObj.key && c.reg)
               .map((c) => c.reg);
+            const regsSem = semMissing.map((e) => e.reg);
             const regsCombined = combMissing
               .filter((c) => normalizeSubjectCode(c.code) === codeObj.key && c.reg)
               .map((c) => `${c.reg} (combined booklet)`);
-            const allRegs = Array.from(new Set([...regsStandalone, ...regsCombined])).sort();
+            const allRegs = Array.from(new Set([...regsStandalone, ...regsSem, ...regsCombined])).sort();
             const availNote =
               allRegs.length > 0
                 ? ` Available regulations in our repository for ${codeObj.raw}: ${allRegs.join(", ")}.`

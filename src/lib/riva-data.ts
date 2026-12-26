@@ -146,6 +146,8 @@ let cachedCalendarsPromise: Promise<AcademicCalendarRow[]> | null = null;
 let cachedSemCat: SemesterCourseEntry[] | null = null;
 let cachedSemCatPromise: Promise<SemesterCourseEntry[]> | null = null;
 let cachedSemCatByKey: Map<string, SemesterCourseEntry[]> | null = null;
+let cachedSemCatByRegCode: Map<string, SemesterCourseEntry[]> | null = null;
+let cachedSemCatByCode: Map<string, SemesterCourseEntry[]> | null = null;
 
 async function loadPublicJson<T>(request: Request, path: string): Promise<T | null> {
   try {
@@ -344,6 +346,16 @@ export function getAcademicCalendars(request: Request): Promise<AcademicCalendar
   return cachedCalendarsPromise;
 }
 
+function expandSemCodes(rawCode: string): string[] {
+  const clean = rawCode.toUpperCase().trim();
+  if (!clean) return [];
+  if (!clean.includes("/")) return [clean];
+  const m = clean.match(/^([A-Z/]+?)(\d{2,3}[A-Z]?)$/);
+  if (!m?.[1] || !m[2]) return [clean];
+  const prefixes = m[1].split("/").filter(Boolean);
+  return prefixes.length > 0 ? prefixes.map((p) => `${p}${m[2]}`) : [clean];
+}
+
 export function getSemesterCatalogue(request: Request): Promise<SemesterCourseEntry[]> {
   if (cachedSemCat) return Promise.resolve(cachedSemCat);
   if (cachedSemCatPromise) return cachedSemCatPromise;
@@ -352,13 +364,37 @@ export function getSemesterCatalogue(request: Request): Promise<SemesterCourseEn
       if (Array.isArray(data) && data.length > 0) {
         cachedSemCat = data;
         const idx = new Map<string, SemesterCourseEntry[]>();
+        const rcIdx = new Map<string, SemesterCourseEntry[]>();
+        const cIdx = new Map<string, SemesterCourseEntry[]>();
+        const pushMap = (map: Map<string, SemesterCourseEntry[]>, k: string, entry: SemesterCourseEntry) => {
+          const arr = map.get(k);
+          if (arr) arr.push(entry);
+          else map.set(k, [entry]);
+        };
         for (const e of data) {
           const k = `${e.reg.toUpperCase()}:${e.prog.toUpperCase()}:${e.dept.toUpperCase()}:${e.sem}`;
-          const arr = idx.get(k);
-          if (arr) arr.push(e);
-          else idx.set(k, [e]);
+          pushMap(idx, k, e);
+          if (e.code) {
+            const expanded = expandSemCodes(e.code);
+            // Put exact code matches ahead of slash-shared constituent aliases
+            for (const c of expanded) {
+              const nk = c.toUpperCase().replace(/[\s\-_./]+/g, "");
+              pushMap(rcIdx, `${e.reg.toUpperCase()}:${nk}`, e);
+              pushMap(cIdx, nk, e);
+            }
+          }
+        }
+        // Sort exact code entries ahead of slash-delimited shared entries
+        for (const [key, arr] of rcIdx.entries()) {
+          const target = key.split(":")[1] ?? "";
+          arr.sort((a, b) => Number(a.code.includes("/")) - Number(b.code.includes("/")) || Number(a.code.toUpperCase() !== target) - Number(b.code.toUpperCase() !== target));
+        }
+        for (const [target, arr] of cIdx.entries()) {
+          arr.sort((a, b) => Number(a.code.includes("/")) - Number(b.code.includes("/")) || Number(a.code.toUpperCase() !== target) - Number(b.code.toUpperCase() !== target));
         }
         cachedSemCatByKey = idx;
+        cachedSemCatByRegCode = rcIdx;
+        cachedSemCatByCode = cIdx;
         return data;
       }
       return [];
@@ -378,4 +414,22 @@ export async function getSemesterCoursesByKey(
 ): Promise<SemesterCourseEntry[]> {
   await getSemesterCatalogue(request);
   return cachedSemCatByKey?.get(`${reg.toUpperCase()}:${prog.toUpperCase()}:${dept.toUpperCase()}:${sem}`) ?? [];
+}
+
+export async function getSemesterCoursesByRegCode(
+  request: Request,
+  reg: string,
+  codeKey: string,
+): Promise<SemesterCourseEntry[]> {
+  await getSemesterCatalogue(request);
+  return cachedSemCatByRegCode?.get(normKey(reg, codeKey)) ?? [];
+}
+
+export async function getSemesterCoursesByCode(
+  request: Request,
+  codeKey: string,
+): Promise<SemesterCourseEntry[]> {
+  await getSemesterCatalogue(request);
+  const nk = codeKey.toUpperCase().replace(/[\s\-_./]+/g, "");
+  return cachedSemCatByCode?.get(nk) ?? [];
 }

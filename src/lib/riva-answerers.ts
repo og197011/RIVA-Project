@@ -1041,8 +1041,22 @@ export function answerMiniAcademicQuestion(rawQuery: string) {
     };
   }
 
-  // 3) Difference between lecture, tutorial, and practical periods
-  if (/\b(lecture|tutorial|practical)\b/.test(q) && /\b(difference|vs\.?|versus|compare|between|period|periods|hour|hours)\b/.test(q)) {
+  // 3) Difference between theory & laboratory/practical subjects
+  if (/\btheory\b/.test(q) && /\b(lab|laboratory|practical)\b/.test(q) && /\b(differ|different|difference|vs\.?|versus|compare|between)\b/.test(q)) {
+    return {
+      status: "ready" as const,
+      answer:
+        "- Theory subject: Classroom lecture-based course focused on concepts and written exams (typically P = 0 in L/T/P, e.g., 3/0/0).\n" +
+        "- Practical (laboratory) subject: Hands-on course involving experiments, coding, design, or workshop sessions (with P > 0, e.g., 0/0/3 or 1/0/2).",
+      answerFound: true,
+      documentMatched: false,
+      reason: "mini_academic_theory_vs_lab",
+      confidence: 0.98,
+    };
+  }
+
+  // 3.5) Lecture, tutorial, and practical periods (individual or comparison)
+  if (/\b(lecture|tutorial|practical)\b/.test(q) && /\b(difference|differ|different|vs\.?|versus|compare|between)\b/.test(q)) {
     if (/\blecture\b/.test(q) && /\btutorial\b/.test(q) && !/\bpractical\b/.test(q)) {
       return {
         status: "ready" as const,
@@ -1064,6 +1078,36 @@ export function answerMiniAcademicQuestion(rawQuery: string) {
       answerFound: true,
       documentMatched: false,
       reason: "mini_academic_period_types",
+      confidence: 0.98,
+    };
+  }
+  if (/\blecture(?:\s+(?:period|hour))?\b/.test(q) && !/\b(tutorial|practical)\b/.test(q)) {
+    return {
+      status: "ready" as const,
+      answer: "A lecture period (L) is a scheduled classroom session per week dedicated to teaching theory concepts.",
+      answerFound: true,
+      documentMatched: false,
+      reason: "mini_academic_lecture",
+      confidence: 0.98,
+    };
+  }
+  if (/\btutorial(?:\s+(?:period|hour))?\b/.test(q) && !/\b(lecture|practical)\b/.test(q)) {
+    return {
+      status: "ready" as const,
+      answer: "A tutorial period (T) is a scheduled guided problem-solving, exercise, and doubt-clearing session that reinforces lecture topics.",
+      answerFound: true,
+      documentMatched: false,
+      reason: "mini_academic_tutorial",
+      confidence: 0.98,
+    };
+  }
+  if (/\bpractical\s+(?:period|hour)\b/.test(q) && !/\b(lecture|tutorial)\b/.test(q)) {
+    return {
+      status: "ready" as const,
+      answer: "A practical period (P) is a scheduled hands-on laboratory, coding, workshop, or design session per week.",
+      answerFound: true,
+      documentMatched: false,
+      reason: "mini_academic_practical",
       confidence: 0.98,
     };
   }
@@ -1096,7 +1140,18 @@ export function answerMiniAcademicQuestion(rawQuery: string) {
     };
   }
 
-  // 6) Credits
+  // 6) Credits / credit hour
+  if (/\bcredit\s+hours?\b/.test(q)) {
+    return {
+      status: "ready" as const,
+      answer:
+        "A credit hour represents the weekly instructional weight of a course (lecture, tutorial, or practical hours) used to calculate credits for SGPA and CGPA.",
+      answerFound: true,
+      documentMatched: false,
+      reason: "mini_academic_credits",
+      confidence: 0.98,
+    };
+  }
   if (/\bcredits?\b/.test(q)) {
     return {
       status: "ready" as const,
@@ -1219,10 +1274,12 @@ export function answerSemesterCatalogue(
   multipleBranches: string[],
   explicitProg: string,
   allEntries: SemesterCourseEntry[],
+  opts: { scopeOverride?: "labs" | "both" | "theory_only" | "subjects"; note?: string } = {},
 ) {
   const sem = intent.semesterNumber;
-  const scope = intent.semesterScope ?? "subjects";
-  const showTable = Boolean(intent.includeCredits || intent.includePeriods);
+  const scope = opts.scopeOverride ?? intent.semesterScope ?? "both";
+  // Final Repair.3: complete academic table (Code | Title | L/T/P | Credits) is mandatory by default!
+  const showTable = true;
 
   if (multipleBranches.length >= 2) {
     return {
@@ -1232,6 +1289,21 @@ export function answerSemesterCatalogue(
       answerFound: false,
       documentMatched: false,
       reason: "semester_catalogue_multiple_branches",
+      confidence: 0,
+    };
+  }
+
+  if (intent.invalidSemesterNumber !== undefined) {
+    const availForCombo = Array.from(
+      new Set(allEntries.filter((e) => (!reg || e.reg === reg) && (!branch || e.dept === branch)).map((e) => e.sem)),
+    ).sort((a, b) => a - b);
+    const hint = availForCombo.length > 0 ? ` Available verified semesters: ${availForCombo.join(", ")}.` : " Standard programmes use Semesters 1 to 8.";
+    return {
+      status: "no_matching_document" as const,
+      answer: `Semester ${intent.invalidSemesterNumber} is not a valid or supported semester${reg || branch ? ` for ${[reg, branch].filter(Boolean).join(" ")}` : ""}.${hint}`,
+      answerFound: false,
+      documentMatched: false,
+      reason: "semester_catalogue_unsupported_semester",
       confidence: 0,
     };
   }
@@ -1321,7 +1393,7 @@ export function answerSemesterCatalogue(
     else for (const c of list) lines.push(formatSemCourseBullet(c));
   };
 
-  const lines: string[] = [headerLabel, ""];
+  const lines: string[] = [headerLabel, ...(opts.note ? [opts.note] : []), ""];
 
   if (scope === "labs") {
     if (labs.length === 0) {
@@ -1337,7 +1409,7 @@ export function answerSemesterCatalogue(
       };
     }
     renderSection("Laboratories", labs);
-  } else if (scope === "theory_only" || scope === "subjects") {
+  } else if (scope === "theory_only") {
     if (theory.length === 0) {
       return {
         status: "no_matching_document" as const,
@@ -1346,13 +1418,13 @@ export function answerSemesterCatalogue(
         documentMatched: false,
         sourceLabel: `Official ${reg} ${branch} Scheme & Syllabus`,
         sourceUrl: srcPage,
-        reason: scope === "theory_only" ? "semester_catalogue_theory_unavailable" : "semester_catalogue_subjects_unavailable",
+        reason: "semester_catalogue_theory_unavailable",
         confidence: 0.9,
       };
     }
     renderSection("Theory Subjects", theory);
   } else {
-    // "both": ALWAYS strictly Theory Subjects + Laboratories (no extra headings!)
+    // Default ("both" / "subjects"): ALWAYS strictly Theory Subjects + Laboratories tables (no extra headings!)
     if (theory.length > 0) {
       renderSection("Theory Subjects", theory);
       lines.push("");
@@ -1387,7 +1459,490 @@ export function answerSemesterCatalogue(
       pdfUrl: "",
       sourcePage: srcPage,
     },
+    ...(opts.note ? { assumptions: [opts.note] } : {}),
     reason: "semester_catalogue_matched",
     confidence: 0.99,
+  };
+}
+
+function progDisplayName(prog: string): string {
+  if (prog === "BTECH") return "B.Tech";
+  if (prog === "MTECH") return "M.Tech";
+  return prog || "B.Tech";
+}
+
+function formatLtpExplanation(ltp: string): string {
+  const m = ltp.match(/^(\d+)\/(\d+)\/(\d+)$/);
+  if (!m?.[1] || !m?.[2] || !m?.[3]) return ltp ? ltp : "Unavailable in the official scheme table";
+  const l = Number(m[1]);
+  const t = Number(m[2]);
+  const p = Number(m[3]);
+  return `${ltp} (${l} lecture, ${t} tutorial, and ${p} practical period${p === 1 ? "" : "s"} per week)`;
+}
+
+function expandCodeMatches(code: string, targetKey: string): boolean {
+  const clean = code.toUpperCase().replace(/\s+/g, "");
+  if (clean.replace(/[\s\-_./]+/g, "") === targetKey) return true;
+  if (!clean.includes("/")) return false;
+  const m = clean.match(/^([A-Z/]+?)(\d{2,3}[A-Z]?)$/);
+  if (!m?.[1] || !m[2]) return false;
+  return m[1].split("/").some((p) => `${p}${m[2]}` === targetKey);
+}
+
+export type IndividualSubjectInput = {
+  reg: string;
+  codeKey: string;
+  codeRaw: string;
+  branch: string;
+  prog: string;
+  intent: ParsedIntent;
+  isLabRequest: boolean;
+  isTheoryRequest: boolean;
+  stdMatches: StructuredSyllabus[];
+  combMatches: CombinedSubjectEntry[];
+  semMatches: SemesterCourseEntry[];
+  resolvedUnitLabel?: string;
+  excludeUnits?: string[];
+  assumptionNote?: string;
+  resolvedFromListNote?: string;
+  opts?: SyllabusAnswerOptions;
+};
+
+export function answerIndividualSubject(input: IndividualSubjectInput) {
+  const { reg, codeKey, codeRaw, branch, prog, intent, isLabRequest, isTheoryRequest } = input;
+  const field = intent.subjectField ?? "full_info";
+  const section = intent.syllabusSection ?? "overview";
+  const isContentQuery =
+    Boolean(intent.unitFollowupMode) ||
+    Boolean(input.resolvedUnitLabel) ||
+    Boolean(intent.unitNumber) ||
+    (section !== "overview" && section !== "unit_headings");
+
+  // 1) Filter strictly by lab/theory and explicit/inherited branch & programme (never cross-substitute!)
+  let semCands = input.semMatches.filter((e) => !prog || e.prog === prog);
+  let stdCands = input.stdMatches.slice();
+  let combCands = input.combMatches.slice();
+
+  if (isLabRequest) {
+    semCands = semCands.filter((e) => e.section === "lab");
+    stdCands = stdCands.filter((s) => s.lab);
+    combCands = combCands.filter((c) => c.lab);
+  } else if (isTheoryRequest) {
+    semCands = semCands.filter((e) => e.section === "theory");
+    stdCands = stdCands.filter((s) => !s.lab);
+    combCands = combCands.filter((c) => !c.lab);
+  }
+
+  // If user requested lab (or theory) and NO matching doc exists at all, return null so strict refusal fires!
+  if ((isLabRequest || isTheoryRequest) && semCands.length === 0 && stdCands.length === 0 && combCands.length === 0) {
+    return null;
+  }
+
+  // Nothing found in any dataset -> return null so caller handles duplicate stubs / strict not-found
+  if (semCands.length === 0 && stdCands.length === 0 && combCands.length === 0) {
+    return null;
+  }
+
+  if (branch) {
+    const semB = semCands.filter((e) => e.dept === branch);
+    if (semB.length > 0) semCands = semB;
+    const stdB = stdCands.filter((s) => s.dept === branch);
+    if (stdB.length > 0) stdCands = stdB;
+    else if (semB.length > 0 && semB[0]?.pdfUrl) {
+      // Handle shared PDF URL (e.g., R24 CSD MC2 sharing AI's branch=cd PDF) strictly when URL matches!
+      const sharedUrl = semB[0].pdfUrl;
+      const stdShared = stdCands.filter((s) => s.url === sharedUrl);
+      if (stdShared.length > 0) stdCands = stdShared;
+    }
+    const combB = combCands.filter((c) => c.dept === branch);
+    if (combB.length > 0) combCands = combB;
+  }
+
+  // Prefer exact code matches over slash-shared aliases in semCands
+  semCands.sort((a, b) => Number(a.code.includes("/")) - Number(b.code.includes("/")) || Number(!expandCodeMatches(a.code, codeKey)) - Number(!expandCodeMatches(b.code, codeKey)));
+  combCands.sort((a, b) => Number(b.has_units) - Number(a.has_units) || (a.dept === "CSE" ? -1 : 1));
+
+  const notes: string[] = [];
+  if (input.resolvedFromListNote) notes.push(input.resolvedFromListNote);
+  if (input.assumptionNote) notes.push(input.assumptionNote);
+
+  const uniqueSemDepts = Array.from(new Set(semCands.map((e) => `${e.prog}:${e.dept}:${e.sem}`)));
+
+  // 2) Handle shared codes across multiple departments (e.g., R24 MC2 in 12 depts across Sem 3 & Sem 4!)
+  if (!branch && semCands.length > 1 && uniqueSemDepts.length > 1) {
+    const distinctTitles = Array.from(new Set(semCands.map((e) => e.title.trim())));
+    const distinctLtp = Array.from(new Set(semCands.map((e) => e.ltp.trim())));
+    const distinctCred = Array.from(new Set(semCands.map((e) => e.credits.trim())));
+    const codeLabel = semCands[0]?.code || codeRaw;
+    const placements = semCands.map((e) => `${progDisplayName(e.prog)} ${e.dept} — Semester ${e.sem}`);
+
+    if (field === "semester" || field === "branch") {
+      const lines = [
+        `${codeLabel} — ${distinctTitles.length === 1 ? distinctTitles[0] : "Shared Course"} (${reg})`,
+        ...(notes.length > 0 ? notes : []),
+        "",
+        `${reg} ${codeLabel} is offered in multiple departments/semesters:`,
+        ...placements.map((p) => `- ${p}`),
+      ];
+      return {
+        status: "ready" as const,
+        answer: lines.join("\n"),
+        answerFound: true,
+        documentMatched: true,
+        sourceLabel: "Official Academic Regulations & Scheme",
+        sourceUrl: safeExternalUrl(semCands[0]?.sourcePage) || "https://rvrjcce.ac.in/xacademicregulations.php",
+        ...(notes.length > 0 ? { assumptions: notes } : {}),
+        reason: `subject_${field}_multi_department`,
+        confidence: 0.96,
+      };
+    }
+
+    if ((field === "credits" || field === "periods" || field === "title") && distinctTitles.length === 1) {
+      if (field === "credits" && distinctCred.length === 1) {
+        const credVal = distinctCred[0] || "Unavailable in the official scheme table";
+        return {
+          status: "ready" as const,
+          answer: [`${codeLabel} — ${distinctTitles[0]} (${reg})`, ...(notes.length > 0 ? notes : []), "", `Credits: ${credVal}`, `Offered in: ${semCands.map((e) => `${e.dept} (Sem ${e.sem})`).join(", ")}`].join("\n"),
+          answerFound: true,
+          documentMatched: true,
+          sourceLabel: "Official Academic Regulations & Scheme",
+          sourceUrl: safeExternalUrl(semCands[0]?.sourcePage) || "https://rvrjcce.ac.in/xacademicregulations.php",
+          ...(notes.length > 0 ? { assumptions: notes } : {}),
+          reason: "subject_credits_matched",
+          confidence: 0.96,
+        };
+      }
+      if (field === "periods" && distinctLtp.length === 1) {
+        return {
+          status: "ready" as const,
+          answer: [`${codeLabel} — ${distinctTitles[0]} (${reg})`, ...(notes.length > 0 ? notes : []), "", `Periods/Week (L/T/P): ${formatLtpExplanation(distinctLtp[0] ?? "")}`, `Offered in: ${semCands.map((e) => `${e.dept} (Sem ${e.sem})`).join(", ")}`].join("\n"),
+          answerFound: true,
+          documentMatched: true,
+          sourceLabel: "Official Academic Regulations & Scheme",
+          sourceUrl: safeExternalUrl(semCands[0]?.sourcePage) || "https://rvrjcce.ac.in/xacademicregulations.php",
+          ...(notes.length > 0 ? { assumptions: notes } : {}),
+          reason: "subject_periods_matched",
+          confidence: 0.96,
+        };
+      }
+      if (field === "title") {
+        return {
+          status: "ready" as const,
+          answer: [`${codeLabel} — ${distinctTitles[0]} (${reg})`, ...(notes.length > 0 ? notes : []), `Offered in: ${semCands.map((e) => `${e.dept} (Sem ${e.sem})`).join(", ")}`].join("\n"),
+          answerFound: true,
+          documentMatched: true,
+          sourceLabel: "Official Academic Regulations & Scheme",
+          sourceUrl: safeExternalUrl(semCands[0]?.sourcePage) || "https://rvrjcce.ac.in/xacademicregulations.php",
+          ...(notes.length > 0 ? { assumptions: notes } : {}),
+          reason: "subject_title_matched",
+          confidence: 0.96,
+        };
+      }
+    }
+
+    // If user wants PDF or unit content AND multiple branches exist with different semester placements, ask branch!
+    const distinctUrls = new Set(semCands.map((e) => e.pdfUrl).filter(Boolean));
+    if (distinctUrls.size > 1 && (field === "pdf" || isContentQuery || field === "full_info" || field === "summary")) {
+      const optsList = semCands.map((e) => `${e.dept} (Sem ${e.sem})`).join(", ");
+      return {
+        status: "clarification_needed" as const,
+        clarification: `${reg} ${codeLabel} appears in multiple departments with different semester placements: ${optsList}. Please specify your department (e.g. "${reg} CSE ${codeLabel}").`,
+        answer: `${reg} ${codeLabel} (${distinctTitles.length === 1 ? distinctTitles[0] : "multiple titles"}) appears in multiple departments:\n\n${placements.map((p) => `- ${p}`).join("\n")}\n\nPlease specify your department so I return the exact PDF and semester details.`,
+        answerFound: false,
+        documentMatched: false,
+        reason: "subject_multiple_departments_clarification",
+        confidence: 0,
+      };
+    }
+  }
+
+  // 3) Resolve single best authoritative records (same reg + code + dept)
+  const chosenStd = stdCands[0];
+  const chosenComb = combCands[0];
+  const chosenSem = semCands.find((e) => chosenStd && e.dept === chosenStd.dept) ?? semCands[0];
+
+  const effCode = chosenStd?.code || chosenSem?.code || chosenComb?.code || codeRaw;
+  const effDept = chosenSem?.dept || chosenStd?.dept || chosenComb?.dept || branch;
+  const effProg = chosenSem?.prog || (reg === "R25" ? "MTECH" : "BTECH");
+  const effSem = chosenSem ? String(chosenSem.sem) : (chosenStd?.sem || "");
+  const effTitleRaw = chosenSem?.title || (chosenStd ? chosenStd.title.replace(/^[A-Z0-9/]+\s*-\s*/i, "").replace(/\s+Syllabus\s*\([^)]*\)\s*$/i, "") : (chosenComb?.title || effCode));
+  const effIsLab = chosenSem ? chosenSem.section === "lab" : Boolean(chosenStd?.lab ?? chosenComb?.lab);
+  const effDocType = effIsLab ? "Lab Syllabus" : "Syllabus";
+  const effLtp = chosenSem?.ltp || chosenStd?.ltpc || "";
+  const effCredits = chosenSem?.credits || chosenStd?.credits || "";
+  const effPdfUrl = safeExternalUrl(chosenStd?.url || chosenComb?.url || (chosenSem?.hasPdf ? chosenSem.pdfUrl : ""));
+  const effSrcPage = safeExternalUrl(chosenStd?.src || chosenSem?.sourcePage || chosenComb?.src);
+
+  const sourceObj = {
+    id: chosenStd?.id || chosenComb?.docId || `SEM-${reg}-${effProg}-${effDept}-S${effSem}-${effCode.replace(/[^A-Z0-9]/gi, "")}`,
+    title: chosenStd?.title || `${effCode} — ${effTitleRaw} (${reg}, ${effDept}${effSem ? `, Semester ${effSem}` : ""})`,
+    category: effPdfUrl ? "syllabi" : "curriculum",
+    documentType: effPdfUrl ? effDocType : "Semester Scheme",
+    department: effDept,
+    regulation: reg,
+    subjectCode: effCode,
+    year: "",
+    format: effPdfUrl ? "pdf" : "html",
+    verificationStatus: "verified_official",
+    publicationDate: "",
+    pdfUrl: effPdfUrl,
+    sourcePage: effSrcPage,
+  };
+
+  const identityLine = `Identifiers: ${[reg, effDept, effCode, effDocType, effSem ? `Semester ${effSem}` : "", chosenStd?.grp || ""].filter(Boolean).join(" · ")}`;
+  const shortHeader = `${effCode} — ${effTitleRaw} (${[reg, progDisplayName(effProg), effDept, effSem ? `Semester ${effSem}` : ""].filter(Boolean).join(" · ")})`;
+
+  // 4) Concise single-field answers (no full syllabus dump!)
+  if (!isContentQuery && field === "credits_and_periods") {
+    const lines = [
+      shortHeader,
+      identityLine,
+      ...(notes.length > 0 ? notes : []),
+      "",
+      `Periods/Week (L/T/P): ${effLtp ? formatLtpExplanation(effLtp) : "Unavailable in the official scheme table."}`,
+      `Credits: ${effCredits || "Unavailable in the official scheme table."}`,
+    ];
+    return {
+      status: "ready" as const,
+      answer: lines.join("\n"),
+      answerFound: true,
+      documentMatched: true,
+      sourceLabel: effPdfUrl ? `⬇️ Official PDF (${reg} ${effCode})` : `Official ${reg} ${effDept} Scheme & Syllabus`,
+      sourceUrl: effPdfUrl || effSrcPage || "https://rvrjcce.ac.in/xacademicregulations.php",
+      ...(effPdfUrl ? { pdfUrl: effPdfUrl } : {}),
+      source: sourceObj,
+      ...(notes.length > 0 ? { assumptions: notes } : {}),
+      reason: "subject_credits_and_periods_matched",
+      confidence: 0.99,
+    };
+  }
+
+  if (!isContentQuery && field === "credits") {
+    const lines = [
+      shortHeader,
+      identityLine,
+      ...(notes.length > 0 ? notes : []),
+      "",
+      `Credits: ${effCredits || "Unavailable in the official scheme table."}`,
+    ];
+    return {
+      status: "ready" as const,
+      answer: lines.join("\n"),
+      answerFound: true,
+      documentMatched: true,
+      sourceLabel: effPdfUrl ? `⬇️ Official PDF (${reg} ${effCode})` : `Official ${reg} ${effDept} Scheme & Syllabus`,
+      sourceUrl: effPdfUrl || effSrcPage || "https://rvrjcce.ac.in/xacademicregulations.php",
+      ...(effPdfUrl ? { pdfUrl: effPdfUrl } : {}),
+      source: sourceObj,
+      ...(notes.length > 0 ? { assumptions: notes } : {}),
+      reason: "subject_credits_matched",
+      confidence: 0.99,
+    };
+  }
+
+  if (!isContentQuery && field === "periods") {
+    const lines = [
+      shortHeader,
+      identityLine,
+      ...(notes.length > 0 ? notes : []),
+      "",
+      `Periods/Week (L/T/P): ${effLtp ? formatLtpExplanation(effLtp) : "Unavailable in the official scheme table."}`,
+    ];
+    return {
+      status: "ready" as const,
+      answer: lines.join("\n"),
+      answerFound: true,
+      documentMatched: true,
+      sourceLabel: effPdfUrl ? `⬇️ Official PDF (${reg} ${effCode})` : `Official ${reg} ${effDept} Scheme & Syllabus`,
+      sourceUrl: effPdfUrl || effSrcPage || "https://rvrjcce.ac.in/xacademicregulations.php",
+      ...(effPdfUrl ? { pdfUrl: effPdfUrl } : {}),
+      source: sourceObj,
+      ...(notes.length > 0 ? { assumptions: notes } : {}),
+      reason: "subject_periods_matched",
+      confidence: 0.99,
+    };
+  }
+
+  if (!isContentQuery && (field === "semester" || field === "branch")) {
+    const lines = [
+      `${effCode} — ${effTitleRaw}`,
+      identityLine,
+      ...(notes.length > 0 ? notes : []),
+      "",
+      `- Regulation: ${reg}`,
+      `- Programme: ${progDisplayName(effProg)}`,
+      `- Department: ${effDept}`,
+      `- Semester: ${effSem || "Unavailable in verified scheme data"}`,
+    ];
+    return {
+      status: "ready" as const,
+      answer: lines.join("\n"),
+      answerFound: true,
+      documentMatched: true,
+      sourceLabel: effPdfUrl ? `⬇️ Official PDF (${reg} ${effCode})` : `Official ${reg} ${effDept} Scheme & Syllabus`,
+      sourceUrl: effPdfUrl || effSrcPage || "https://rvrjcce.ac.in/xacademicregulations.php",
+      ...(effPdfUrl ? { pdfUrl: effPdfUrl } : {}),
+      source: sourceObj,
+      ...(notes.length > 0 ? { assumptions: notes } : {}),
+      reason: field === "semester" ? "subject_semester_matched" : "subject_branch_matched",
+      confidence: 0.99,
+    };
+  }
+
+  if (!isContentQuery && field === "title") {
+    const lines = [
+      `${effCode} — ${effTitleRaw}`,
+      identityLine,
+      ...(notes.length > 0 ? notes : []),
+    ];
+    return {
+      status: "ready" as const,
+      answer: lines.join("\n"),
+      answerFound: true,
+      documentMatched: true,
+      sourceLabel: effPdfUrl ? `⬇️ Official PDF (${reg} ${effCode})` : `Official ${reg} ${effDept} Scheme & Syllabus`,
+      sourceUrl: effPdfUrl || effSrcPage || "https://rvrjcce.ac.in/xacademicregulations.php",
+      ...(effPdfUrl ? { pdfUrl: effPdfUrl } : {}),
+      source: sourceObj,
+      ...(notes.length > 0 ? { assumptions: notes } : {}),
+      reason: "subject_title_matched",
+      confidence: 0.99,
+    };
+  }
+
+  // 5) Standalone structured syllabus match (enriched with official L/T/P, credits, semester, direct PDF, source page!)
+  if (chosenStd) {
+    const stdEnriched: StructuredSyllabus = {
+      ...chosenStd,
+      sem: effSem || chosenStd.sem,
+      ltpc: effLtp || chosenStd.ltpc,
+      credits: effCredits || chosenStd.credits,
+    };
+
+    if (!isContentQuery && field === "pdf" && !input.opts?.sourceOnly && !input.opts?.originalPdfOnly) {
+      const lines = [
+        `📄 ${effCode} — ${effTitleRaw}`,
+        identityLine,
+        `Verification: Verified Official Document · Format: PDF`,
+        ...(notes.length > 0 ? notes : []),
+        "",
+        `- Regulation: ${reg}`,
+        `- Programme: ${progDisplayName(effProg)}`,
+        `- Department: ${effDept}`,
+        `- Semester: ${effSem || "Unavailable"}`,
+        `- Periods/Week (L/T/P): ${effLtp || "Unavailable"}`,
+        `- Credits: ${effCredits || "Unavailable"}`,
+        `- Direct Official PDF: ${effPdfUrl || "Currently unavailable"}`,
+        ...(effSrcPage ? [`- Official Source Page: ${effSrcPage}`] : []),
+      ];
+      if (stdEnriched.units.length > 0) {
+        lines.push("", "Units & headings (from official syllabus PDF):");
+        for (const u of stdEnriched.units) lines.push(`• ${u.unit}: ${u.heading}`);
+      }
+      return {
+        status: "ready" as const,
+        answer: lines.join("\n"),
+        answerFound: true,
+        documentMatched: true,
+        sourceLabel: `⬇️ Official PDF (${reg} ${effCode})`,
+        sourceUrl: effPdfUrl || effSrcPage,
+        pdfUrl: effPdfUrl,
+        source: sourceObj,
+        ...(notes.length > 0 ? { assumptions: notes } : {}),
+        reason: "exact_reg_code_type_match",
+        confidence: 0.99,
+      };
+    }
+
+    const answerText = answerSyllabusStructured(stdEnriched, intent, {
+      ...(input.resolvedUnitLabel ? { resolvedUnitLabel: input.resolvedUnitLabel } : {}),
+      ...(input.excludeUnits ? { excludeUnits: input.excludeUnits } : {}),
+      ...(input.opts?.simplify ? { simplify: true } : {}),
+      ...(input.opts?.sourceOnly ? { sourceOnly: true } : {}),
+      ...(input.opts?.originalPdfOnly ? { originalPdfOnly: true } : {}),
+      ...(notes.length > 0 ? { assumptionNote: notes.join(" ") } : {}),
+    });
+
+    // Inject verified L/T/P & credits right below Verification line on overview/summary responses
+    let enrichedText = answerText;
+    if ((section === "overview" || field === "summary") && !input.opts?.sourceOnly && !input.opts?.originalPdfOnly && (effLtp || effCredits)) {
+      const metaLine = `Periods/Week (L/T/P): ${effLtp || "Unavailable"} · Credits: ${effCredits || "Unavailable"}`;
+      enrichedText = answerText.replace(
+        /(Verification: Verified Official Document · Format: PDF)/,
+        `$1\n${metaLine}`,
+      );
+    }
+
+    return {
+      status: "ready" as const,
+      answer: enrichedText,
+      answerFound: true,
+      documentMatched: true,
+      sourceLabel: `⬇️ Official PDF (${reg} ${effCode})`,
+      sourceUrl: effPdfUrl || effSrcPage,
+      pdfUrl: effPdfUrl,
+      source: sourceObj,
+      ...(notes.length > 0 ? { assumptions: notes } : {}),
+      reason: intent.unitFollowupMode
+        ? `exact_syllabus_followup_${intent.unitFollowupMode}`
+        : section !== "overview"
+          ? `exact_syllabus_${section}`
+          : "exact_reg_code_type_match",
+      confidence: 0.98,
+    };
+  }
+
+  // 6) Combined booklet fallback (R20/R18/R16/R12/PG), enriched with semester_catalogue L/T/P & credits when available!
+  if (chosenComb) {
+    const baseComb = answerCombinedBookSubject(chosenComb);
+    if (chosenSem || notes.length > 0) {
+      const metaLines = [
+        ...(chosenSem ? [`Semester: ${chosenSem.sem} · Periods/Week (L/T/P): ${effLtp || "Unavailable"} · Credits: ${effCredits || "Unavailable"}`] : []),
+        ...(notes.length > 0 ? notes : []),
+      ];
+      const updated = baseComb.answer.replace(/(Source Booklet:[^\n]+)/, `$1\n${metaLines.join("\n")}`);
+      return {
+        ...baseComb,
+        answer: updated,
+        source: { ...baseComb.source, ...(chosenSem ? { documentType: effDocType } : {}) },
+        assumptions: [...(baseComb.assumptions ?? []), ...notes],
+      };
+    }
+    return baseComb;
+  }
+
+  // 7) Catalogue-only course (verified in official scheme table, even when standalone/combined syllabus text is missing!)
+  const lines = [
+    `📄 ${effCode} — ${effTitleRaw}`,
+    identityLine,
+    `Verification: Verified Official Scheme Entry`,
+    ...(notes.length > 0 ? notes : []),
+    "",
+    `- Regulation: ${reg}`,
+    `- Programme: ${progDisplayName(effProg)}`,
+    `- Department: ${effDept}`,
+    `- Semester: ${effSem}`,
+    `- Periods/Week (L/T/P): ${effLtp || "Unavailable"}`,
+    `- Credits: ${effCredits || "Unavailable"}`,
+    effPdfUrl
+      ? `- Direct Official PDF: ${effPdfUrl}`
+      : `- Individual Syllabus PDF: Currently unavailable in the RIVA repository.`,
+    ...(effSrcPage ? [`- Official Source Page: ${effSrcPage}`] : []),
+  ];
+  if (isContentQuery) {
+    lines.push("", "Note: Detailed extracted unit/outcome text is not available for this course in RIVA yet. Use the official link above if available.");
+  }
+  return {
+    status: "ready" as const,
+    answer: lines.join("\n"),
+    answerFound: true,
+    documentMatched: true,
+    sourceLabel: effPdfUrl ? `⬇️ Official PDF (${reg} ${effCode})` : `Official ${reg} ${effDept} Scheme & Syllabus`,
+    sourceUrl: effPdfUrl || effSrcPage || "https://rvrjcce.ac.in/xacademicregulations.php",
+    ...(effPdfUrl ? { pdfUrl: effPdfUrl } : {}),
+    source: sourceObj,
+    ...(notes.length > 0 ? { assumptions: notes } : {}),
+    reason: effPdfUrl ? "semester_catalogue_subject_with_pdf" : "semester_catalogue_subject_pdf_unavailable",
+    confidence: 0.94,
   };
 }

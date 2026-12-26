@@ -143,10 +143,15 @@ function renderMessageText(text: string) {
   if (!blocks.some((b) => b.kind === "table")) return text;
   return blocks.map((b, bi) => {
     if (b.kind === "text") {
-      return b.content.length > 0 ? <div key={`t-${bi}`}>{b.content}</div> : null;
+      const trimmed = b.content.trim();
+      return trimmed.length > 0 ? (
+        <div key={`t-${bi}`} className={bi > 0 ? "mt-2.5 font-semibold text-[#0d2a5c]" : ""}>
+          {trimmed}
+        </div>
+      ) : null;
     }
     return (
-      <div key={`tbl-${bi}`} className="my-2 overflow-x-auto rounded-lg border border-slate-200 bg-white">
+      <div key={`tbl-${bi}`} className="my-1.5 max-w-full overflow-x-auto rounded-lg border border-slate-200 bg-white">
         <table className="w-full border-collapse text-left text-[11.5px] leading-snug">
           <thead>
             <tr className="bg-[#0d2a5c] text-white">
