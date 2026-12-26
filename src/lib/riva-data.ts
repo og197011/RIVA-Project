@@ -30,21 +30,97 @@ export type RivaStats = {
   by_verification_status: Record<string, number>;
 };
 
+export type RegulationClause = { clause: string; text: string };
+export type RegulationBooklet = {
+  id: string;
+  title: string;
+  reg: string;
+  prog: string;
+  url: string;
+  src: string;
+  clauses_count: number;
+  clauses: RegulationClause[];
+};
+
+export type SyllabusUnit = { unit: string; heading: string; topics: string };
+export type StructuredSyllabus = {
+  id: string;
+  reg: string;
+  dept: string;
+  code: string;
+  lab: boolean;
+  title: string;
+  url: string;
+  src: string;
+  sem: string;
+  grp: string;
+  ltpc: string;
+  credits: string;
+  units: SyllabusUnit[];
+  objectives: string;
+  outcomes: string;
+  textbooks: string;
+  experiments: string;
+};
+
+export type CombinedSubjectEntry = {
+  code: string;
+  rawCode: string;
+  reg: string;
+  dept: string;
+  title: string;
+  lab: boolean;
+  docId: string;
+  bookTitle: string;
+  url: string;
+  src: string;
+  has_units: boolean;
+  snippet: string;
+};
+
+export type AcademicCalendarRow = {
+  academic_year: string;
+  regulation: string;
+  level: string;
+  programme: string;
+  year_of_study: string;
+  semester_type: string;
+  class_work_start: string;
+  first_mid_start: string;
+  last_working_day: string;
+  second_mid_start: string;
+  sem_end_exams_start: string;
+  pdf_url: string;
+  source_page: string;
+};
+
 let cachedCatalogue: CatalogueItem[] | null = null;
+let cachedCataloguePromise: Promise<CatalogueItem[]> | null = null;
 let cachedRetrieval: RetrievalDoc[] | null = null;
+let cachedRetrievalPromise: Promise<RetrievalDoc[]> | null = null;
 let cachedNotices: NoticeItem[] | null = null;
+let cachedNoticesPromise: Promise<NoticeItem[]> | null = null;
 let cachedStats: RivaStats | null = null;
+let cachedStatsPromise: Promise<RivaStats | null> | null = null;
+let cachedRegClauses: RegulationBooklet[] | null = null;
+let cachedRegClausesPromise: Promise<RegulationBooklet[]> | null = null;
+let cachedSyllabi: StructuredSyllabus[] | null = null;
+let cachedSyllabiPromise: Promise<StructuredSyllabus[]> | null = null;
+let cachedSyllabiByRC: Map<string, StructuredSyllabus[]> | null = null;
+let cachedCombined: CombinedSubjectEntry[] | null = null;
+let cachedCombinedPromise: Promise<CombinedSubjectEntry[]> | null = null;
+let cachedCombinedByRC: Map<string, CombinedSubjectEntry[]> | null = null;
+let cachedCalendars: AcademicCalendarRow[] | null = null;
+let cachedCalendarsPromise: Promise<AcademicCalendarRow[]> | null = null;
 
 async function loadPublicJson<T>(request: Request, path: string): Promise<T | null> {
-  // Primary: fetch from same-origin static assets (works in Netlify Functions, Cloudflare Workers, Vite preview/dev)
   try {
     const url = new URL(path, request.url);
     const res = await fetch(url.toString(), {
       headers: { Accept: "application/json" },
+      signal: AbortSignal.timeout(10_000),
     });
-    if (res.ok) {
-      return (await res.json()) as T;
-    }
+    if (res.ok) return (await res.json()) as T;
   } catch {
     // Fall through to filesystem fallback for Node runtime / test harness
   }
@@ -60,42 +136,176 @@ async function loadPublicJson<T>(request: Request, path: string): Promise<T | nu
   }
 }
 
-export async function getCatalogue(request: Request): Promise<CatalogueItem[]> {
-  if (cachedCatalogue) return cachedCatalogue;
-  const data = await loadPublicJson<CatalogueItem[]>(request, "/data/catalogue.json");
-  if (Array.isArray(data) && data.length > 0) {
-    cachedCatalogue = data;
-    return data;
-  }
-  return [];
+export function getCatalogue(request: Request): Promise<CatalogueItem[]> {
+  if (cachedCatalogue) return Promise.resolve(cachedCatalogue);
+  if (cachedCataloguePromise) return cachedCataloguePromise;
+  cachedCataloguePromise = loadPublicJson<CatalogueItem[]>(request, "/data/catalogue.json")
+    .then((data) => {
+      if (Array.isArray(data) && data.length > 0) {
+        cachedCatalogue = data;
+        return data;
+      }
+      return [];
+    })
+    .finally(() => {
+      if (!cachedCatalogue) cachedCataloguePromise = null;
+    });
+  return cachedCataloguePromise;
 }
 
-export async function getRetrievalIndex(request: Request): Promise<RetrievalDoc[]> {
-  if (cachedRetrieval) return cachedRetrieval;
-  const data = await loadPublicJson<RetrievalDoc[]>(request, "/data/retrieval_index.json");
-  if (Array.isArray(data) && data.length > 0) {
-    cachedRetrieval = data;
-    return data;
-  }
-  return [];
+export function getRetrievalIndex(request: Request): Promise<RetrievalDoc[]> {
+  if (cachedRetrieval) return Promise.resolve(cachedRetrieval);
+  if (cachedRetrievalPromise) return cachedRetrievalPromise;
+  cachedRetrievalPromise = loadPublicJson<RetrievalDoc[]>(request, "/data/retrieval_index.json")
+    .then((data) => {
+      if (Array.isArray(data) && data.length > 0) {
+        cachedRetrieval = data;
+        return data;
+      }
+      return [];
+    })
+    .finally(() => {
+      if (!cachedRetrieval) cachedRetrievalPromise = null;
+    });
+  return cachedRetrievalPromise;
 }
 
-export async function getNotices(request: Request): Promise<NoticeItem[]> {
-  if (cachedNotices) return cachedNotices;
-  const data = await loadPublicJson<NoticeItem[]>(request, "/data/notices.json");
-  if (Array.isArray(data) && data.length > 0) {
-    cachedNotices = data;
-    return data;
-  }
-  return [];
+export function getNotices(request: Request): Promise<NoticeItem[]> {
+  if (cachedNotices) return Promise.resolve(cachedNotices);
+  if (cachedNoticesPromise) return cachedNoticesPromise;
+  cachedNoticesPromise = loadPublicJson<NoticeItem[]>(request, "/data/notices.json")
+    .then((data) => {
+      if (Array.isArray(data) && data.length > 0) {
+        cachedNotices = data;
+        return data;
+      }
+      return [];
+    })
+    .finally(() => {
+      if (!cachedNotices) cachedNoticesPromise = null;
+    });
+  return cachedNoticesPromise;
 }
 
-export async function getStats(request: Request): Promise<RivaStats | null> {
-  if (cachedStats) return cachedStats;
-  const data = await loadPublicJson<RivaStats>(request, "/data/stats.json");
-  if (data && typeof data === "object") {
-    cachedStats = data;
-    return data;
-  }
-  return null;
+export function getStats(request: Request): Promise<RivaStats | null> {
+  if (cachedStats) return Promise.resolve(cachedStats);
+  if (cachedStatsPromise) return cachedStatsPromise;
+  cachedStatsPromise = loadPublicJson<RivaStats>(request, "/data/stats.json")
+    .then((data) => {
+      if (data && typeof data === "object") {
+        cachedStats = data;
+        return data;
+      }
+      return null;
+    })
+    .finally(() => {
+      if (!cachedStats) cachedStatsPromise = null;
+    });
+  return cachedStatsPromise;
+}
+
+export function getRegulationClauses(request: Request): Promise<RegulationBooklet[]> {
+  if (cachedRegClauses) return Promise.resolve(cachedRegClauses);
+  if (cachedRegClausesPromise) return cachedRegClausesPromise;
+  cachedRegClausesPromise = loadPublicJson<RegulationBooklet[]>(request, "/data/regulations_clauses.json")
+    .then((data) => {
+      if (Array.isArray(data) && data.length > 0) {
+        cachedRegClauses = data;
+        return data;
+      }
+      return [];
+    })
+    .finally(() => {
+      if (!cachedRegClauses) cachedRegClausesPromise = null;
+    });
+  return cachedRegClausesPromise;
+}
+
+function normKey(reg: string, code: string): string {
+  return `${reg.toUpperCase()}:${code.toUpperCase().replace(/[\s\-_./]+/g, "")}`;
+}
+
+export function getStructuredSyllabi(request: Request): Promise<StructuredSyllabus[]> {
+  if (cachedSyllabi) return Promise.resolve(cachedSyllabi);
+  if (cachedSyllabiPromise) return cachedSyllabiPromise;
+  cachedSyllabiPromise = loadPublicJson<StructuredSyllabus[]>(request, "/data/syllabus_structured.json")
+    .then((data) => {
+      if (Array.isArray(data) && data.length > 0) {
+        cachedSyllabi = data;
+        const idx = new Map<string, StructuredSyllabus[]>();
+        for (const s of data) {
+          const k = normKey(s.reg, s.code);
+          const arr = idx.get(k);
+          if (arr) arr.push(s);
+          else idx.set(k, [s]);
+        }
+        cachedSyllabiByRC = idx;
+        return data;
+      }
+      return [];
+    })
+    .finally(() => {
+      if (!cachedSyllabi) cachedSyllabiPromise = null;
+    });
+  return cachedSyllabiPromise;
+}
+
+export async function getStructuredSyllabiByRegCode(
+  request: Request,
+  reg: string,
+  codeKey: string,
+): Promise<StructuredSyllabus[]> {
+  await getStructuredSyllabi(request);
+  return cachedSyllabiByRC?.get(normKey(reg, codeKey)) ?? [];
+}
+
+export function getCombinedSubjects(request: Request): Promise<CombinedSubjectEntry[]> {
+  if (cachedCombined) return Promise.resolve(cachedCombined);
+  if (cachedCombinedPromise) return cachedCombinedPromise;
+  cachedCombinedPromise = loadPublicJson<CombinedSubjectEntry[]>(request, "/data/combined_subjects_index.json")
+    .then((data) => {
+      if (Array.isArray(data) && data.length > 0) {
+        cachedCombined = data;
+        const idx = new Map<string, CombinedSubjectEntry[]>();
+        for (const c of data) {
+          const k = normKey(c.reg, c.code);
+          const arr = idx.get(k);
+          if (arr) arr.push(c);
+          else idx.set(k, [c]);
+        }
+        cachedCombinedByRC = idx;
+        return data;
+      }
+      return [];
+    })
+    .finally(() => {
+      if (!cachedCombined) cachedCombinedPromise = null;
+    });
+  return cachedCombinedPromise;
+}
+
+export async function getCombinedSubjectsByRegCode(
+  request: Request,
+  reg: string,
+  codeKey: string,
+): Promise<CombinedSubjectEntry[]> {
+  await getCombinedSubjects(request);
+  return cachedCombinedByRC?.get(normKey(reg, codeKey)) ?? [];
+}
+
+export function getAcademicCalendars(request: Request): Promise<AcademicCalendarRow[]> {
+  if (cachedCalendars) return Promise.resolve(cachedCalendars);
+  if (cachedCalendarsPromise) return cachedCalendarsPromise;
+  cachedCalendarsPromise = loadPublicJson<AcademicCalendarRow[]>(request, "/data/academic_calendars.json")
+    .then((data) => {
+      if (Array.isArray(data) && data.length > 0) {
+        cachedCalendars = data;
+        return data;
+      }
+      return [];
+    })
+    .finally(() => {
+      if (!cachedCalendars) cachedCalendarsPromise = null;
+    });
+  return cachedCalendarsPromise;
 }

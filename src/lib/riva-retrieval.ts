@@ -178,10 +178,10 @@ const BRANCH_PATTERNS: Array<[string, RegExp]> = [
 ];
 
 const STRICT_SHORT_BRANCHES: Array<[string, RegExp]> = [
-  ["IT", /\b(?:R-?\d{2}\s+)?IT\b(?:\s+(?:branch|dept|department|syllabus|scheme|b\.?tech))|\b(?:for|in|of|dept|branch)\s+IT\b/],
-  ["ME", /\b(?:R-?\d{2}\s+)?ME\b(?:\s+(?:branch|dept|department|syllabus|scheme|b\.?tech))|\b(?:for|in|of|dept|branch)\s+ME\b/],
-  ["CE", /\b(?:R-?\d{2}\s+)?CE\b(?:\s+(?:branch|dept|department|syllabus|scheme|b\.?tech))|\b(?:for|in|of|dept|branch)\s+CE\b/],
-  ["AI", /\b(?:R-?\d{2}\s+)?AI\b(?:\s+(?:branch|dept|department|syllabus|scheme|b\.?tech))|\b(?:for|in|of|dept|branch)\s+AI\b/],
+  ["IT", /\b(?:R\s*-?\s*\d{2}\s+)?IT\b(?:\s+(?:branch|dept|department|syllabus|scheme|b\.?tech))|\b(?:for|in|of|dept|branch)\s+IT\b|\bR\s*-?\s*\d{2}\s+IT\b/i],
+  ["ME", /\b(?:R\s*-?\s*\d{2}\s+)?ME\b(?:\s+(?:branch|dept|department|syllabus|scheme|b\.?tech))|\b(?:for|in|of|dept|branch)\s+ME\b|\bR\s*-?\s*\d{2}\s+ME\b/i],
+  ["CE", /\b(?:R\s*-?\s*\d{2}\s+)?CE\b(?:\s+(?:branch|dept|department|syllabus|scheme|b\.?tech))|\b(?:for|in|of|dept|branch)\s+CE\b|\bR\s*-?\s*\d{2}\s+CE\b/i],
+  ["AI", /\b(?:R\s*-?\s*\d{2}\s+)?AI\b(?:\s+(?:branch|dept|department|syllabus|scheme|b\.?tech))|\b(?:for|in|of|dept|branch)\s+AI\b|\bR\s*-?\s*\d{2}\s+AI\b/i],
 ];
 
 const SUBJECT_ABBREVIATIONS = [
@@ -202,6 +202,16 @@ export function normalizeRegulation(text: string): string {
   return m?.[1] ? `R${m[1]}` : "";
 }
 
+export function extractAllRegulations(text: string): string[] {
+  const seen = new Set<string>();
+  const rx = /\bR\s*[-_.]?\s*(\d{2})\b/gi;
+  let m: RegExpExecArray | null;
+  while ((m = rx.exec(String(text ?? ""))) !== null) {
+    if (m[1]) seen.add(`R${m[1]}`);
+  }
+  return Array.from(seen);
+}
+
 export function normalizeSubjectCode(raw: string): string {
   const clean = String(raw ?? "").toUpperCase().replace(/[\s\-_.\/]+/g, "");
   const m = clean.match(/^([A-Z]{2,6})(\d{1,3})([A-Z]?)$/);
@@ -214,7 +224,7 @@ export function normalizeSubjectCode(raw: string): string {
 export function extractSubjectCodes(text: string): Array<{ key: string; raw: string }> {
   const found = new Map<string, string>();
   const rx =
-    /\b(cspe|cssl|csoe|csmr|ecpe|eepe|itpe|mepe|cepe|chpe|cse|cs|ece|ec|eee|ee|it|me|ce|ch|cb|cd|cm|co|ai|ad|qt|mc|pe|sl|bs|hs|es)\s*[-_.]?\s*(\d{1,3})([a-z]?)\b/gi;
+    /\b(cspe|cssl|csoe|csmr|ecpe|eepe|itpe|mepe|cepe|chpe|cse|cs|ece|ec|eee|ee|it|me|ce|ch|cb|cd|cm|co|ca|mb|ms|ai|ad|qt|mc|pe|sl|bs|hs|es)\s*[-_.]?\s*(\d{1,3})([a-z]?)\b/gi;
   let m: RegExpExecArray | null;
   while ((m = rx.exec(text)) !== null) {
     const letters = (m[1] ?? "").toUpperCase();
@@ -277,7 +287,7 @@ export function detectDocType(text: string): RequestedDocType {
   if (/\b(theory)\b/.test(q)) {
     return "theory_syllabus";
   }
-  if (/\b(syllabus|syllabi|units?|course\s*objectives?|course\s*outcomes?|text\s*books?|pdf|document)\b/.test(q)) {
+  if (/\b(syllabus|syllabi|course\s*outline|subject\s*outline|outline|units?|course\s*objectives?|course\s*outcomes?|text\s*books?|pdf|document)\b/.test(q)) {
     return "syllabus";
   }
   if (/\b(notice|notices|circular|circulars|notification|notifications|announcement|announcements|latest\s*news)\b/.test(q)) {
@@ -954,8 +964,27 @@ export function runStrictAcademicRetrieval(
         })
         .filter((x) => x.hits === qTokens.length && x.hits > 0);
 
-      if (scored.length === 1) {
-        const chosenItem = scored[0]!.c;
+      // When user asks "<subject title> syllabus" without specifying "lab" or "elective", prefer the single core non-lab syllabus
+      // (while exposing companion lab / open-elective PDFs clearly as non-substituted alternatives!)
+      let resolvedScored = scored;
+      let companionAlts: typeof scored = [];
+      if (scored.length > 1 && docType === "syllabus") {
+        const nonLab = scored.filter((x) => !x.c.lab);
+        const labs = scored.filter((x) => x.c.lab);
+        if (nonLab.length === 1) {
+          resolvedScored = nonLab;
+          companionAlts = labs;
+        } else if (nonLab.length > 1 && !/\belective\b/i.test(resolvedQuery)) {
+          const coreNonElective = nonLab.filter((x) => !/open\s+elective|honors|minor/i.test(x.c.title));
+          if (coreNonElective.length === 1) {
+            resolvedScored = coreNonElective;
+            companionAlts = [...labs, ...nonLab.filter((x) => x !== coreNonElective[0])];
+          }
+        }
+      }
+
+      if (resolvedScored.length === 1) {
+        const chosenItem = resolvedScored[0]!.c;
         const fullDoc = docsById.get(chosenItem.id);
         const safePdf = safeExternalUrl(chosenItem.url);
         if (fullDoc) {
@@ -968,6 +997,14 @@ export function runStrictAcademicRetrieval(
             sourceLabel: `⬇️ Official ${chosenItem.fmt.toUpperCase()} (${chosenItem.reg} ${chosenItem.code || chosenItem.dept})`,
             sourceUrl: safePdf || safeExternalUrl(chosenItem.src),
             pdfUrl: safePdf,
+            ...(companionAlts.length > 0
+              ? {
+                  alternatives: companionAlts.slice(0, 2).map((x) => ({
+                    id: x.c.id, title: x.c.title, reg: x.c.reg, dept: x.c.dept, code: x.c.code, type: x.c.type,
+                    url: safeExternalUrl(x.c.url), note: "Companion lab syllabus (NOT substituted)",
+                  })),
+                }
+              : {}),
             reason: "reg_title_exact_match",
             confidence: 0.88,
           });

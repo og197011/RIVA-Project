@@ -1,18 +1,28 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { getCatalogue } from "@/lib/riva-data";
 import { searchCatalogue } from "@/lib/riva-retrieval";
-import { checkRateLimit, getClientIp, sanitizeInput, securityHeaders } from "@/lib/riva-security";
+import { checkDualRateLimit, sanitizeInput, securityHeaders } from "@/lib/riva-security";
 
 export const Route = createFileRoute("/api/public/documents")({
   server: {
     handlers: {
       GET: async ({ request }) => {
-        const ip = getClientIp(request);
-        const rl = checkRateLimit(`docs:${ip}`, 120, 60_000);
+        // Cacheable GET route: validate signed session cookie when present, never emit Set-Cookie.
+        const rl = checkDualRateLimit(request, {
+          routePrefix: "docs",
+          sessionLimit: 60,
+          ipAggregateLimit: 600,
+          ipInvalidCookieLimit: 10,
+          issueCookieOnMissing: false,
+        });
         if (!rl.allowed) {
           return new Response(JSON.stringify({ error: "Rate limit exceeded. Please try again shortly." }), {
             status: 429,
-            headers: securityHeaders({ "Retry-After": String(Math.ceil(rl.resetMs / 1000)) }),
+            headers: securityHeaders({
+              "Retry-After": String(Math.max(1, Math.ceil(rl.resetMs / 1000))),
+              "RateLimit-Limit": String(rl.limit),
+              "RateLimit-Remaining": "0",
+            }),
           });
         }
 
