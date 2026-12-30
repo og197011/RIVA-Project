@@ -224,8 +224,9 @@ export function normalizeSubjectCode(raw: string): string {
 
 export function extractSubjectCodes(text: string): Array<{ key: string; raw: string }> {
   const found = new Map<string, string>();
+  // Covers all 58 official RVRJC subject-code prefixes (core, PE, OE, MR, EL, SL, MC, OL, PG)
   const rx =
-    /\b(cspe|cssl|csoe|csmr|ecpe|eepe|itpe|mepe|cepe|chpe|ecmc|ecsl|cse|cs|ece|ec|eee|ee|it|me|ce|ch|cb|cd|cm|co|ca|mb|ms|ai|ad|qt|qc|se|vl|mc|pe|sl|bs|hs|es)\s*[-_.]?\s*(\d{1,3})([a-z]?)\b/gi;
+    /\b(cael|cboe|cbpe|cbsl|cdoe|cdpe|cdsl|ceoe|cepe|cesl|chpe|chsl|cmmr|cmoe|cmpe|cmsl|cooe|cope|cosl|csoe|cspe|cssl|csmr|ecoe|ecpe|ecsl|ecmc|eeoe|eepe|eesl|fsmr|hsel|itoe|itpe|itsl|meoe|mepe|mesl|seel|vlel|vlmr|cse|cs|ece|ec|eee|ee|it|me|ce|ch|cb|cd|cm|co|ca|mb|ms|ai|ad|qt|qc|se|vl|ol|mc|pe|sl|bs|hs|es)\s*[-_.]?\s*(\d{1,3})([a-z]?)\b/gi;
   let m: RegExpExecArray | null;
   while ((m = rx.exec(text)) !== null) {
     const letters = (m[1] ?? "").toUpperCase();
@@ -235,7 +236,9 @@ export function extractSubjectCodes(text: string): Array<{ key: string; raw: str
     if (["CS", "CSE", "IT", "ME", "CE", "EC", "ECE", "EE", "EEE", "AI", "CH", "QC", "SE", "VL", "MS", "CA", "AD", "CB", "CD", "CM", "CO"].includes(letters) && digits.length < 3) {
       continue;
     }
-    if (["PE", "SL", "MC", "ECMC", "ECSL", "CSPE", "CSSL"].includes(letters) && digits.length > 2) continue;
+    if (["PE", "SL", "MC", "OL", "ECMC", "ECSL", "CSPE", "CSSL", "CBPE", "CDPE", "CMPE", "COPE", "ECPE", "EEPE", "ITPE", "MEPE", "CEPE", "CHPE"].includes(letters) && digits.length > 2) continue;
+    // Skip ordinary words like "CSOE" without digits (already required by \d{1,3}) or "MS 1" / "ES 2"
+    if (["BS", "HS", "ES"].includes(letters) && digits.length < 3) continue;
     const raw = `${letters}${digits}${suffix}`;
     const key = normalizeSubjectCode(raw);
     if (!found.has(key)) found.set(key, raw);

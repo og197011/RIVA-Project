@@ -218,10 +218,11 @@ const UNIT_NUM_MAP: Record<string, string> = {
 export function extractUnitNumber(text: string): string | undefined {
   const m =
     text.match(
-      /\bunit[\s\-–]*([1-6]|vi|iv|iii|ii|i|v|first|second|third|fourth|fifth|sixth|one|two|three|four|five|six|final|last)\b/i,
+      /\bunit[\s\-–]*([1-9]\d?|vi|iv|iii|ii|i|v|first|second|third|fourth|fifth|sixth|one|two|three|four|five|six|final|last)\b/i,
     ) ?? text.match(/\b(first|second|third|fourth|fifth|sixth|final|last)\s+unit\b/i);
   if (!m?.[1]) return undefined;
-  return UNIT_NUM_MAP[m[1].toLowerCase()];
+  const tok = m[1].toLowerCase();
+  return UNIT_NUM_MAP[tok] ?? (/^\d+$/.test(tok) ? tok : undefined);
 }
 
 const SEM_WORD_MAP: Record<string, number> = {
@@ -585,7 +586,7 @@ function detectUnitFollowupMode(q: string): UnitFollowupMode | undefined {
 }
 
 const RESET_PHRASE_RE =
-  /^(?:please\s+)?(?:reset\s+(?:the\s+)?(?:conversation|context|chat|session)|start\s+over|start\s+(?:a\s+)?(?:new|fresh)\s+(?:conversation|chat|session)|clear\s+(?:the\s+)?(?:context|conversation|chat|history)|new\s+(?:conversation|chat|session)|forget\s+(?:the\s+)?previous(?:\s+(?:conversation|context|chat|messages?|questions?))?)(?:\s+please)?[.!?]*$/i;
+  /^(?:please\s+)?(?:reset(?:\s+(?:the\s+)?(?:conversation|context|chat|session))?|start\s+over|start\s+(?:a\s+)?(?:new|fresh)\s+(?:conversation|chat|session)|clear(?:\s+(?:the\s+)?(?:context|conversation|chat|history))?|new\s+(?:conversation|chat|session)|forget\s+(?:the\s+)?previous(?:\s+(?:conversation|context|chat|messages?|questions?))?)(?:\s+please)?[.!?]*$/i;
 
 const RESET_INLINE_RE =
   /\b(reset\s+(?:the\s+)?conversation|start\s+over|clear\s+(?:the\s+)?context|new\s+conversation|forget\s+previous(?:\s+(?:conversation|context|chat|messages?))?)\b/i;

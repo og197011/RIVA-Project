@@ -12,6 +12,7 @@ import type {
 } from "./riva-data";
 import { REGULATION_SPECS, type CalcRegulationId } from "./riva-calculators";
 import { normalizeTypos, type OutputConstraints, type ParsedIntent } from "./riva-intent-v4";
+import { formatParsedUnit, parseUnitStructure, type UnitRenderMode } from "./riva-syllabus-parser";
 import {
   detectSourceConflicts,
   enrichRegulationBooklet,
@@ -704,7 +705,11 @@ export function answerAcademicCalendar(
   let rows = calendars.slice();
   const ay = intent.academicYear ?? "2026-27";
   const ayMatches = rows.filter((r) => r.academic_year === ay);
-  if (ayMatches.length > 0) rows = ayMatches;
+  if (intent.academicYear && ayMatches.length === 0) {
+    rows = [];
+  } else if (ayMatches.length > 0) {
+    rows = ayMatches;
+  }
   if (reg) {
     const rm = rows.filter((r) => r.regulation === reg);
     if (rm.length > 0) rows = rm;
@@ -769,6 +774,8 @@ export function answerAcademicCalendar(
     lines.push(`• Last working day: ${r.last_working_day}`);
     lines.push(`• Second mid exams: ${r.second_mid_start}`);
     lines.push(`• Semester-end exams start: ${r.sem_end_exams_start}`);
+    lines.push("");
+    lines.push(`Official PDF: ${safePdf}`);
     lines.push("");
     lines.push(
       "Note: These are academic-calendar dates. Subject-wise examination timetables are published separately by the Examination Cell.",
@@ -1379,6 +1386,12 @@ export type SyllabusAnswerOptions = {
   originalPdfOnly?: boolean;
   assumptionNote?: string;
   resolvedUnitLabel?: string;
+  syllabusMode?: UnitRenderMode | undefined;
+  syllabusListStyle?: "numbered" | "bulleted" | undefined;
+  exactHeadingCount?: number | undefined;
+  exactItemCount?: number | undefined;
+  boldHeadings?: boolean | undefined;
+  fullSyllabus?: boolean | undefined;
 };
 
 function simplifyUnitGrounded(unit: { unit: string; heading: string; topics: string }): string[] {
@@ -1530,22 +1543,77 @@ export function answerSyllabusStructured(
   if ((section === "unit_topics" || opts.resolvedUnitLabel) && requestedUnit) {
     const u = s.units.find((x) => x.unit === requestedUnit);
     if (u) {
-      lines.push(`${u.unit} — ${u.heading}`);
-      lines.push(u.topics);
+      const parsedUnit = parseUnitStructure(u);
+      lines.push(
+        formatParsedUnit(parsedUnit, {
+          mode: opts.syllabusMode ?? "hierarchy",
+          ...(opts.syllabusListStyle ? { listStyle: opts.syllabusListStyle } : {}),
+          ...(opts.exactHeadingCount !== undefined
+            ? { exactHeadingCount: opts.exactHeadingCount }
+            : {}),
+          ...(opts.exactItemCount !== undefined ? { exactItemCount: opts.exactItemCount } : {}),
+          boldHeadings: opts.boldHeadings ?? true,
+        }),
+      );
       return lines.join("\n");
     }
+    const unitList = s.units.map((u) => u.unit).join(", ");
     lines.push(
-      `${requestedUnit} was not found separately in the extracted text; showing available units:`,
+      `${requestedUnit} is not available in ${s.reg} ${s.code}. This syllabus only has ${s.units.length} unit${s.units.length === 1 ? "" : "s"} (${unitList}).`,
     );
+    return lines.join("\n");
+  }
+
+  // Full syllabus hierarchy across all units when explicitly asked ("full syllabus", "all units" with detail/mode)
+  if (
+    s.units.length > 0 &&
+    (opts.fullSyllabus ||
+      (opts.syllabusMode &&
+        ["subtopics_only", "table", "numbered", "bulleted"].includes(opts.syllabusMode) &&
+        !requestedUnit))
+  ) {
+    for (let ui = 0; ui < s.units.length; ui++) {
+      if (ui > 0) lines.push("");
+      const parsedUnit = parseUnitStructure(s.units[ui]!);
+      lines.push(
+        formatParsedUnit(parsedUnit, {
+          mode: opts.syllabusMode ?? "hierarchy",
+          ...(opts.exactHeadingCount !== undefined
+            ? { exactHeadingCount: opts.exactHeadingCount }
+            : {}),
+          ...(opts.exactItemCount !== undefined ? { exactItemCount: opts.exactItemCount } : {}),
+          boldHeadings: opts.boldHeadings ?? true,
+        }),
+      );
+    }
+    return lines.join("\n");
   }
 
   if (section === "unit_headings" || section === "overview") {
     if (s.units.length > 0) {
-      lines.push("Units & headings (from official syllabus PDF):");
-      for (const u of s.units) {
-        lines.push(`• ${u.unit}: ${u.heading}`);
+      if (opts.syllabusMode === "table") {
+        lines.push("| Unit | Main Headings |");
+        lines.push("|---|---|");
+        for (const u of s.units) {
+          const pu = parseUnitStructure(u);
+          const hs = pu.sections.map((sec, idx) => `${idx + 1}. ${sec.heading}`).join("; ");
+          lines.push(`| **${u.unit}** | ${hs.replace(/\|/g, "/")} |`);
+        }
+      } else {
+        lines.push("Units & headings (from official syllabus PDF):");
+        for (const u of s.units) {
+          const pu = parseUnitStructure(u);
+          if (opts.syllabusMode === "headings_only") {
+            const hLabel = pu.sections.map((sec) => sec.heading).join(" | ");
+            lines.push(
+              opts.boldHeadings !== false ? `• **${u.unit}:** ${hLabel}` : `• ${u.unit}: ${hLabel}`,
+            );
+          } else {
+            lines.push(`• ${u.unit}: ${u.heading}`);
+          }
+        }
       }
-      if (section === "overview" && s.outcomes) {
+      if (section === "overview" && s.outcomes && opts.syllabusMode !== "headings_only") {
         lines.push("");
         lines.push(
           `Course Outcomes: ${s.outcomes.slice(0, 320)}${s.outcomes.length > 320 ? "…" : ""}`,
@@ -2616,9 +2684,25 @@ export function answerIndividualSubject(input: IndividualSubjectInput) {
       }
     }
 
-    // If user wants PDF or unit content AND multiple branches exist with different semester placements, ask branch!
+    // If user wants PDF or unit content AND multiple branches exist with different semester placements,
+    // check first whether ALL structured docs share 100% identical units (e.g. R24 MC1 / MC2 across 11 depts).
+    // If content differs (or PDF was explicitly asked with different PDFs), clarify branch!
     const distinctUrls = new Set(semCands.map((e) => e.pdfUrl).filter(Boolean));
-    if (
+    const allUnitsIdentical =
+      stdCands.length >= 2 &&
+      stdCands.every((c) => c.units.length > 0) &&
+      new Set(
+        stdCands.map((c) =>
+          JSON.stringify(
+            c.units.map((u) => `${u.unit}:${u.topics.replace(/\s+/g, "").toLowerCase()}`),
+          ),
+        ),
+      ).size === 1;
+    if (allUnitsIdentical && field !== "pdf") {
+      notes.push(
+        `Identical syllabus content across ${semCands.length} departments under ${reg}: ${semCands.map((e) => `${e.dept} (Sem ${e.sem})`).join(", ")}. Specify your department if you need your branch-specific PDF link.`,
+      );
+    } else if (
       distinctUrls.size > 1 &&
       (field === "pdf" || isContentQuery || field === "full_info" || field === "summary")
     ) {
@@ -2630,6 +2714,35 @@ export function answerIndividualSubject(input: IndividualSubjectInput) {
         answerFound: false,
         documentMatched: false,
         reason: "subject_multiple_departments_clarification",
+        confidence: 0,
+      };
+    }
+  }
+
+  // Repair.7 Phase 4 CRITICAL IDENTITY GUARD: if multiple standalone syllabi match the same
+  // reg + code (even within one dept, e.g. R20 OL1, R20 OL2, R20 CE315-NCOL1 vs CE315-CDOL1)
+  // with DIFFERENT course titles, NEVER silently guess one!
+  if (stdCands.length >= 2) {
+    const cleanStdTitle = (t: string) =>
+      t
+        .replace(/^[A-Z0-9/-]+\s*[-–:]\s*/i, "")
+        .replace(/\s+Syllabus\s*\([^)]*\)\s*$/i, "")
+        .replace(/\s+/g, " ")
+        .trim()
+        .toLowerCase();
+    const distinctStdTitles = new Set(stdCands.map((s) => cleanStdTitle(s.title)));
+    if (distinctStdTitles.size >= 2) {
+      const list = stdCands
+        .slice(0, 12)
+        .map((s) => `- ${s.dept}: ${s.title}`)
+        .join("\n");
+      return {
+        status: "clarification_needed" as const,
+        clarification: `Multiple different ${reg} courses share code ${codeRaw}. Please specify your department or exact subject title:\n${list}`,
+        answer: `Multiple different ${reg} courses share code ${codeRaw}:\n\n${list}\n\nPlease specify your department or exact subject title so I return the correct official syllabus.`,
+        answerFound: false,
+        documentMatched: false,
+        reason: "multiple_subjects_share_code_clarification",
         confidence: 0,
       };
     }
@@ -2881,6 +2994,16 @@ export function answerIndividualSubject(input: IndividualSubjectInput) {
       ...(input.opts?.simplify ? { simplify: true } : {}),
       ...(input.opts?.sourceOnly ? { sourceOnly: true } : {}),
       ...(input.opts?.originalPdfOnly ? { originalPdfOnly: true } : {}),
+      ...(input.opts?.syllabusMode ? { syllabusMode: input.opts.syllabusMode } : {}),
+      ...(input.opts?.syllabusListStyle ? { syllabusListStyle: input.opts.syllabusListStyle } : {}),
+      ...(input.opts?.exactHeadingCount !== undefined
+        ? { exactHeadingCount: input.opts.exactHeadingCount }
+        : {}),
+      ...(input.opts?.exactItemCount !== undefined
+        ? { exactItemCount: input.opts.exactItemCount }
+        : {}),
+      ...(input.opts?.boldHeadings !== undefined ? { boldHeadings: input.opts.boldHeadings } : {}),
+      ...(input.opts?.fullSyllabus ? { fullSyllabus: true } : {}),
       ...(notes.length > 0 ? { assumptionNote: notes.join(" ") } : {}),
     });
 
@@ -2984,6 +3107,107 @@ export function answerIndividualSubject(input: IndividualSubjectInput) {
       ? "semester_catalogue_subject_with_pdf"
       : "semester_catalogue_subject_pdf_unavailable",
     confidence: 0.94,
+  };
+}
+
+export function answerCorpusWideSyllabus(
+  reg: string,
+  dept: string,
+  allStd: StructuredSyllabus[],
+  opts: { table?: boolean; maxItems?: number } = {},
+) {
+  let matched = allStd.slice();
+  if (reg) matched = matched.filter((s) => s.reg === reg);
+  if (dept && dept !== "INSTITUTIONAL") matched = matched.filter((s) => s.dept === dept);
+
+  const withUnits = matched.filter((s) => s.units.length > 0);
+  const labOrNoUnits = matched.length - withUnits.length;
+
+  if (matched.length === 0) {
+    return {
+      status: "no_matching_document" as const,
+      answer: `No structured syllabus records matched ${[reg, dept].filter(Boolean).join(" ")}.`,
+      answerFound: false,
+      documentMatched: false,
+      reason: "corpus_syllabus_not_found",
+      confidence: 0,
+    };
+  }
+
+  // Sort by semester then subject code cleanly
+  withUnits.sort(
+    (a, b) =>
+      Number(a.sem || 99) - Number(b.sem || 99) ||
+      a.reg.localeCompare(b.reg) ||
+      a.dept.localeCompare(b.dept) ||
+      a.code.localeCompare(b.code),
+  );
+
+  const scopeLabel = [
+    reg || "All Regulations",
+    dept && dept !== "INSTITUTIONAL" ? dept : "All Departments",
+  ].join(" · ");
+  const totalUnitsAll = withUnits.reduce((acc, s) => acc + s.units.length, 0);
+  const cap = opts.maxItems ?? 40;
+  const shown = withUnits.slice(0, cap);
+
+  const lines: string[] = [
+    `📚 Corpus-Wide Syllabus Unit Headings (${scopeLabel})`,
+    `Coverage: ${withUnits.length} subjects with extracted units (${totalUnitsAll} units total; ${labOrNoUnits} lab/no-unit PDFs excluded from heading list).`,
+    "",
+  ];
+
+  if (opts.table) {
+    lines.push("| Code | Subject | Sem | Units & Main Headings |");
+    lines.push("|---|---|---|---|");
+    for (const s of shown) {
+      const cleanTitle = s.title
+        .replace(/^[A-Z0-9/]+\s*-\s*/i, "")
+        .replace(/\s+Syllabus\s*\([^)]*\)\s*$/i, "")
+        .replace(/\|/g, "/")
+        .trim();
+      const unitDesc = s.units
+        .map((u) => {
+          const pu = parseUnitStructure(u);
+          return `${u.unit}: ${pu.sections.map((sec) => sec.heading).join("; ")}`;
+        })
+        .join(" | ")
+        .replace(/\|/g, " / ");
+      lines.push(`| ${s.code} | ${cleanTitle} | ${s.sem || "—"} | ${unitDesc} |`);
+    }
+  } else {
+    for (const s of shown) {
+      const cleanTitle = s.title
+        .replace(/^[A-Z0-9/]+\s*-\s*/i, "")
+        .replace(/\s+Syllabus\s*\([^)]*\)\s*$/i, "")
+        .trim();
+      lines.push(
+        `**${s.code} — ${cleanTitle}** (${s.reg} · ${s.dept}${s.sem ? ` · Sem ${s.sem}` : ""})`,
+      );
+      for (const u of s.units) {
+        const pu = parseUnitStructure(u);
+        const heads = pu.sections.map((sec) => sec.heading).join(" | ");
+        lines.push(`- ${u.unit}: ${heads}`);
+      }
+      lines.push("");
+    }
+  }
+
+  if (withUnits.length > shown.length) {
+    lines.push(
+      `Note: Showing first ${shown.length} of ${withUnits.length} subjects with extracted units. Filter by regulation or department (e.g. "List all R24 CSE subjects with unit headings") to view specific subsets.`,
+    );
+  }
+
+  return {
+    status: "ready" as const,
+    answer: lines.join("\n").trim(),
+    answerFound: true,
+    documentMatched: true,
+    sourceLabel: `Official ${scopeLabel} Syllabus Repository`,
+    sourceUrl: safeExternalUrl(shown[0]?.src) || "https://rvrjcce.ac.in/xacademicregulations.php",
+    reason: "corpus_wide_syllabus_headings",
+    confidence: 0.96,
   };
 }
 

@@ -26,6 +26,7 @@ import {
   answerAcademicCalendar,
   answerAllRegulations,
   answerCatalogueStats,
+  answerCorpusWideSyllabus,
   answerExamTimetables,
   answerIndividualSubject,
   answerMiniAcademicQuestion,
@@ -34,6 +35,7 @@ import {
   answerRegulationClause,
   answerRegulationComparison,
   answerSemesterCatalogue,
+  answerSyllabusStructured,
   buildProvenanceFromAnswer,
   buildResultEntitiesFromAnswer,
   detectSemesterBranch,
@@ -46,6 +48,11 @@ import {
   type AnswerContract,
   type ContractValidationChecks,
 } from "@/lib/riva-contract";
+import {
+  detectSubjectAliasMention,
+  doesAliasMatchTitle,
+  isCorpusWideSyllabusQuery,
+} from "@/lib/riva-subject-aliases";
 import {
   buildSignedEnvelope,
   commitTurnToState,
@@ -1251,7 +1258,8 @@ async function dispatchSingleTurn(
   // Semester-wise subject & laboratory catalogue (lazy-loads only 496 KB semester_catalogue.json!)
   if (
     (parsed.intent === "semester_catalogue" || resolution.forceSemesterFollowup) &&
-    codes.length === 0
+    codes.length === 0 &&
+    !isCorpusWideSyllabusQuery(normQ)
   ) {
     const nonNegSemRegs = extractAllRegulations(question).filter(
       (r) =>
@@ -1373,7 +1381,10 @@ async function dispatchSingleTurn(
   }
 
   // Regulation Clause QA (loads only 327 KB regulations_clauses.json!)
-  if (parsed.intent === "regulation_qa" && codes.length === 0) {
+  if (
+    (parsed.intent === "regulation_qa" || resolution.kind === "regulation_followup") &&
+    codes.length === 0
+  ) {
     const regBooklets = await getRegulationClauses(request);
     if (!reg) {
       const avail = Array.from(new Set(regBooklets.map((b) => b.reg)))
@@ -1400,7 +1411,34 @@ async function dispatchSingleTurn(
       };
     }
 
-    const regAns = answerRegulationClause(question, reg, prog, regBooklets);
+    // For bare format/length follow-ups ("in exactly 3 points", "short ga cheppu"),
+    // retrieve the previous regulation topic from conversation history before applying the new format contract!
+    let regLookupQuery = question;
+    if (resolution.kind === "regulation_followup") {
+      const strippedNorm = normQ
+        .replace(/\b(?:cheppu|ivvu|chupinchu|pls|please)\b/gi, "")
+        .replace(/[.!?]+$/, "")
+        .replace(/\s+/g, " ")
+        .trim();
+      const isPureFormat =
+        /^(?:in\s+)?(?:exactly\s+\d+\s+(?:points?|bullets?|lines?)|\d+\s+points?|briefly|short(?:ly)?|in\s+short|in\s+detail|in\s+points?|in\s+bullets?|as\s+a\s+table|in\s+table\s+format)$/i.test(
+          strippedNorm,
+        );
+      if (isPureFormat) {
+        const lastUserTopic = [...history]
+          .reverse()
+          .find(
+            (h) =>
+              h.role === "user" &&
+              h.text.trim().toLowerCase() !== question.trim().toLowerCase() &&
+              /\b(?:attendance|condonation|promotion|credits?|grading|sgpa|cgpa|exam|supply|supplementary|revaluation|recounting|cie|mid|marks|malpractice|detention|minimum|rule|rules)\b/i.test(
+                h.text,
+              ),
+          );
+        if (lastUserTopic) regLookupQuery = lastUserTopic.text;
+      }
+    }
+    const regAns = answerRegulationClause(regLookupQuery, reg, prog, regBooklets);
     const matchedBook = regBooklets.find(
       (b) => b.reg === reg && (!prog || b.prog === prog || (prog === "" && b.prog === "BTECH")),
     );
@@ -1438,6 +1476,266 @@ async function dispatchSingleTurn(
       allowAiSynthesis: Boolean(regAns.answerFound && regAns.documentMatched),
       aiEvidence: evidence,
     };
+  }
+
+  // Official syllabus source page URL lookup (e.g. "Give me R24 CSE syllabus source page URL")
+  if (
+    codes.length === 0 &&
+    /\b(?:source\s+page|syllabus\s+page|scheme\s+and\s+syllabus(?:\s+page)?)\b/i.test(normQ)
+  ) {
+    const effDeptSrc = resolution.resolvedDepartment || explicitSemBranch.branch;
+    const allStdSrc = await getStructuredSyllabi(request);
+    const matchingSrc = allStdSrc.find(
+      (s) =>
+        (!reg || s.reg === reg) &&
+        (!effDeptSrc || s.dept === effDeptSrc) &&
+        Boolean(safeExternalUrl(s.src)),
+    );
+    const verifiedSrc =
+      safeExternalUrl(matchingSrc?.src) ||
+      (effDeptSrc && /^[A-Z&]+$/.test(effDeptSrc)
+        ? `https://rvrjcce.ac.in/${encodeURIComponent(effDeptSrc)}/schemeandsyllabus.php`
+        : "https://rvrjcce.ac.in/xacademicregulations.php");
+    return {
+      payload: {
+        schemaVersion: "4.1.0",
+        ok: true,
+        status: "ready",
+        query: question,
+        answer: `Official ${[reg, effDeptSrc].filter(Boolean).join(" ")} Scheme & Syllabus source page:\n${verifiedSrc}`,
+        answerFound: true,
+        documentMatched: true,
+        mode: "rvrjc",
+        sourceLabel: `Official ${effDeptSrc || "RVRJC"} Syllabus Source Page`,
+        sourceUrl: verifiedSrc,
+        reason: "syllabus_source_page_matched",
+        confidence: 0.96,
+      },
+      entities: [],
+      provenance: [],
+      conflicts: [],
+      allowAiSynthesis: false,
+    };
+  }
+
+  // Repair.7 Phase 2 / F9: Corpus-wide syllabus unit-heading queries (never ask for a single semester!)
+  if (codes.length === 0 && isCorpusWideSyllabusQuery(normQ)) {
+    const allStd = await getStructuredSyllabi(request);
+    const effDept = resolution.resolvedDepartment || explicitSemBranch.branch;
+    const preContract = buildAnswerContract(question, parsed);
+    const corpAns = answerCorpusWideSyllabus(reg, effDept, allStd, {
+      table: preContract.outputFormat === "table",
+      ...(preContract.exactItemCount !== undefined ? { maxItems: preContract.exactItemCount } : {}),
+    });
+    return {
+      payload: {
+        schemaVersion: "4.1.0",
+        ok: true,
+        query: question,
+        mode: "rvrjc",
+        ...corpAns,
+      },
+      entities: [],
+      provenance: corpAns.documentMatched
+        ? [
+            {
+              sourceId: `CORPUS-${reg || "ALL"}-${effDept || "ALL"}`,
+              dataset: "syllabus_structured",
+              title: `${reg || "All Regulations"} ${effDept || "All Departments"} Structured Syllabus Corpus`,
+              identity: {
+                regulation: reg || "ALL",
+                programme: prog || "ALL",
+                department: effDept || "ALL",
+                subjectCode: "",
+                documentType: "Syllabus Corpus",
+              },
+              verificationStatus: "verified_official",
+              sourcePage: corpAns.sourceUrl || "https://rvrjcce.ac.in/xacademicregulations.php",
+            },
+          ]
+        : [],
+      conflicts: [],
+      allowAiSynthesis: false,
+    };
+  }
+
+  // Repair.7 Phase 4: Alias-only subject resolution (e.g. "R24 DBMS Unit III", "DBMS Unit III" switched from CS221!)
+  const aliasHit =
+    codes.length === 0 &&
+    parsed.intent !== "semester_catalogue" &&
+    parsed.intent !== "regulation_qa" &&
+    parsed.intent !== "notice_query" &&
+    parsed.intent !== "academic_calendar_query" &&
+    parsed.intent !== "calculator" &&
+    parsed.intent !== "navigation_help" &&
+    parsed.intent !== "mini_academic_qa"
+      ? detectSubjectAliasMention(normQ)
+      : null;
+
+  const isQbLikeQuery =
+    /\b(?:question\s*banks?|previous\s*(?:year\s*)?papers?|old\s*papers?|model\s*papers?|pyqs?|mid\s*papers?|sem(?:ester)?\s*papers?|question\s*papers?)\b/i.test(
+      normQ,
+    );
+  if (aliasHit && reg && !isQbLikeQuery) {
+    const allStd = await getStructuredSyllabi(request);
+    const effDeptAlias = resolution.resolvedDepartment || explicitSemBranch.branch;
+    const isLabAlias = /\b(lab|labs|laboratory|practical|practicals|experiments?)\b/i.test(normQ);
+    let aliasCands = allStd.filter(
+      (s) =>
+        s.reg === reg &&
+        (isLabAlias ? s.lab : !s.lab) &&
+        doesAliasMatchTitle(aliasHit, s.title) &&
+        (!effDeptAlias || s.dept === effDeptAlias),
+    );
+    // Prefer core non-elective syllabus when user didn't ask for open elective
+    if (aliasCands.length > 1 && !/\belective\b/i.test(normQ)) {
+      const coreOnly = aliasCands.filter(
+        (s) => !/open\s+elective|CSOE/i.test(`${s.title} ${s.code}`),
+      );
+      if (coreOnly.length > 0) aliasCands = coreOnly;
+    }
+
+    if (aliasCands.length >= 1) {
+      const preContract = buildAnswerContract(question, parsed);
+      const reqUnitLabel =
+        parsed.unitNumber === "LAST"
+          ? aliasCands[0]!.units[aliasCands[0]!.units.length - 1]?.unit
+          : parsed.unitNumber
+            ? `UNIT ${parsed.unitNumber}`
+            : undefined;
+      const reqUnitIdx = reqUnitLabel
+        ? aliasCands[0]!.units.findIndex((u) => u.unit === reqUnitLabel)
+        : -1;
+      const allSameUnitText =
+        aliasCands.length === 1 ||
+        (reqUnitLabel &&
+          reqUnitIdx >= 0 &&
+          new Set(
+            aliasCands.map((c) =>
+              (c.units.find((u) => u.unit === reqUnitLabel)?.topics ?? "")
+                .replace(/\s+/g, "")
+                .toLowerCase(),
+            ),
+          ).size === 1);
+
+      if (allSameUnitText) {
+        const chosen = aliasCands.find((c) => c.dept === "CSE") ?? aliasCands[0]!;
+        const sharedCodesNote =
+          aliasCands.length > 1
+            ? `Identical ${reqUnitLabel} content across ${aliasCands.length} departments under ${reg}: ${aliasCands.map((c) => `${c.dept} (${c.code})`).join(", ")}. Specify your department if you need your branch-specific PDF link.`
+            : undefined;
+        const notes = [resolution.inheritedAssumption, sharedCodesNote].filter(Boolean).join(" ");
+        const safePdf = safeExternalUrl(chosen.url);
+        const safeSrc = safeExternalUrl(chosen.src);
+        const fullSyl = /\bfull\s+syllabus\b/i.test(normQ) && !reqUnitLabel;
+        const ansText = answerSyllabusStructured(chosen, parsed, {
+          ...(reqUnitLabel ? { resolvedUnitLabel: reqUnitLabel } : {}),
+          ...(preContract.syllabusMode ? { syllabusMode: preContract.syllabusMode } : {}),
+          ...(preContract.syllabusListStyle
+            ? { syllabusListStyle: preContract.syllabusListStyle }
+            : {}),
+          ...(preContract.exactHeadingCount !== undefined
+            ? { exactHeadingCount: preContract.exactHeadingCount }
+            : {}),
+          ...(preContract.exactItemCount !== undefined
+            ? { exactItemCount: preContract.exactItemCount }
+            : {}),
+          boldHeadings: preContract.boldHeadings ?? true,
+          fullSyllabus: fullSyl,
+          ...(notes ? { assumptionNote: notes } : {}),
+        });
+        const docType = chosen.lab ? "Lab Syllabus" : "Syllabus";
+        return {
+          payload: {
+            schemaVersion: "4.1.0",
+            ok: true,
+            status: "ready",
+            query: question,
+            answer: ansText,
+            answerFound: true,
+            documentMatched: true,
+            mode: "rvrjc",
+            sourceLabel: `⬇️ Official PDF (${chosen.reg} ${chosen.code})`,
+            sourceUrl: safePdf || safeSrc,
+            pdfUrl: safePdf,
+            source: {
+              id: chosen.id,
+              title: chosen.title,
+              category: "syllabi",
+              documentType: docType,
+              department: chosen.dept,
+              regulation: chosen.reg,
+              subjectCode: chosen.code,
+              year: "",
+              format: "pdf",
+              verificationStatus: "verified_official",
+              publicationDate: "",
+              pdfUrl: safePdf,
+              sourcePage: safeSrc,
+            },
+            ...(notes ? { assumptions: [notes] } : {}),
+            reason: reqUnitLabel ? "exact_syllabus_unit_topics" : "alias_subject_syllabus_matched",
+            confidence: 0.96,
+          },
+          entities: buildResultEntitiesFromAnswer({
+            kind: "subject",
+            id: chosen.id,
+            reg: chosen.reg,
+            prog: prog || "BTECH",
+            dept: chosen.dept,
+            code: chosen.code,
+            title: chosen.title,
+            docType,
+            section: chosen.lab ? "lab" : "theory",
+            pdfUrl: safePdf,
+            sourcePage: safeSrc,
+          }),
+          provenance: buildProvenanceFromAnswer(
+            {
+              kind: "subject",
+              id: chosen.id,
+              reg: chosen.reg,
+              prog: prog || "BTECH",
+              dept: chosen.dept,
+              code: chosen.code,
+              title: chosen.title,
+              docType,
+              section: chosen.lab ? "lab" : "theory",
+              pdfUrl: safePdf,
+              sourcePage: safeSrc,
+            },
+            question,
+          ).provenance,
+          conflicts: [],
+          ...(reqUnitLabel ? { unitExplained: reqUnitLabel } : {}),
+          allowAiSynthesis: false,
+        };
+      }
+      // Different content across departments -> strictly ask department clarification!
+      const list = aliasCands
+        .slice(0, 8)
+        .map((c) => `• ${c.dept}: ${c.code} — ${c.title}`)
+        .join("\n");
+      return {
+        payload: {
+          schemaVersion: "4.1.0",
+          ok: true,
+          status: "clarification_needed",
+          query: question,
+          clarification: `Multiple ${reg} subjects match "${aliasHit.rawMatch}". Please specify your department or subject code:\n${list}`,
+          answer: `Multiple ${reg} subjects match "${aliasHit.rawMatch}". Please specify your department or subject code:\n\n${list}`,
+          answerFound: false,
+          documentMatched: false,
+          mode: "rvrjc",
+          reason: "multiple_departments_for_subject_alias",
+          confidence: 0,
+        },
+        entities: [],
+        provenance: [],
+        conflicts: [],
+        allowAiSynthesis: false,
+      };
+    }
   }
 
   // Single exact subject code: O(1) Map lookup across syllabus, combined booklets & semester_catalogue!
@@ -1573,6 +1871,35 @@ async function dispatchSingleTurn(
               : effectiveLastUnit || chosenForUnit.units[0]?.unit;
       }
 
+      const preContractForSubj = buildAnswerContract(question, parsed);
+      const isFormatFollowupKeepUnit =
+        !parsed.unitNumber &&
+        !parsed.unitFollowupMode &&
+        Boolean(effectiveLastUnit) &&
+        Boolean(
+          (preContractForSubj.syllabusMode &&
+            ["headings_only", "subtopics_only", "table", "numbered", "bulleted"].includes(
+              preContractForSubj.syllabusMode,
+            )) ||
+          /\b(?:in\s+bold|bold\s+ga|separately|separate\s+headings?)\b/i.test(normQ),
+        );
+      if (isFormatFollowupKeepUnit && !resolvedUnitLabel) {
+        resolvedUnitLabel = effectiveLastUnit;
+      }
+      if (chosenForUnit && !resolvedUnitLabel && parsed.unitNumber) {
+        const candidateUnit =
+          parsed.unitNumber === "LAST"
+            ? chosenForUnit.units[chosenForUnit.units.length - 1]?.unit
+            : `UNIT ${parsed.unitNumber}`;
+        if (candidateUnit && chosenForUnit.units.some((u) => u.unit === candidateUnit)) {
+          resolvedUnitLabel = candidateUnit;
+        }
+      }
+      const isFullSyllabusAsk =
+        /\b(full\s+syllabus|all\s+units?|complete\s+syllabus)\b/i.test(normQ) &&
+        !parsed.unitNumber &&
+        !isFormatFollowupKeepUnit;
+
       const subjAns = answerIndividualSubject({
         reg,
         codeKey: codeObj.key,
@@ -1599,6 +1926,20 @@ async function dispatchSingleTurn(
           ...(parsed.unitFollowupMode === "simplify" ? { simplify: true } : {}),
           ...(parsed.unitFollowupMode === "source_attribution" ? { sourceOnly: true } : {}),
           ...(parsed.unitFollowupMode === "original_pdf" ? { originalPdfOnly: true } : {}),
+          ...(preContractForSubj.syllabusMode
+            ? { syllabusMode: preContractForSubj.syllabusMode }
+            : {}),
+          ...(preContractForSubj.syllabusListStyle
+            ? { syllabusListStyle: preContractForSubj.syllabusListStyle }
+            : {}),
+          ...(preContractForSubj.exactHeadingCount !== undefined
+            ? { exactHeadingCount: preContractForSubj.exactHeadingCount }
+            : {}),
+          ...(preContractForSubj.exactItemCount !== undefined
+            ? { exactItemCount: preContractForSubj.exactItemCount }
+            : {}),
+          boldHeadings: preContractForSubj.boldHeadings ?? true,
+          ...(isFullSyllabusAsk ? { fullSyllabus: true } : {}),
         },
       });
 
@@ -2811,6 +3152,7 @@ export const Route = createFileRoute("/api/public/ask")({
 
         // 7. R5 Compound Multi-Part Question Dispatch (only for distinct independent intents)
         const canCheckCompound =
+          !isCorpusWideSyllabusQuery(normalizeStudentQuery(question).normalized) &&
           resolution.kind !== "reset" &&
           resolution.kind !== "out_of_domain" &&
           resolution.kind !== "source_attribution_no_doc" &&

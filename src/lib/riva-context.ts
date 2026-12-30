@@ -31,6 +31,11 @@ import {
   type TurnMsg,
 } from "./riva-retrieval";
 import {
+  detectSubjectAliasMention,
+  doesAliasMatchTitle,
+  isCorpusWideSyllabusQuery,
+} from "./riva-subject-aliases";
+import {
   safeExternalUrl,
   scrubPotentialPii,
   signContextPayload,
@@ -2136,11 +2141,20 @@ export function resolveTurnContext(
     };
   }
 
-  // 12. Regulation follow-up on active regulation domain
+  // 12. Regulation follow-up on active regulation domain (includes bare format/length follow-ups!)
+  const normBare = normQ
+    .replace(/\b(?:cheppu|ivvu|chupinchu|pls|please)\b/gi, "")
+    .replace(/[.!?]+$/, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  const isBareFormatFollowup =
+    /^(?:in\s+)?(?:exactly\s+\d+\s+(?:points?|bullets?|lines?)|\d+\s+points?|briefly|short(?:ly)?|in\s+short|in\s+detail|in\s+points?|in\s+bullets?|as\s+a\s+table|in\s+table\s+format)$/i.test(
+      normBare,
+    );
   if (
     prev.domain === "regulation" &&
     codes.length === 0 &&
-    nlu.intent === "regulation_qa" &&
+    (nlu.intent === "regulation_qa" || isBareFormatFollowup) &&
     !reg &&
     prev.regulation &&
     !rejectedActiveReg
@@ -2169,14 +2183,94 @@ export function resolveTurnContext(
   }
 
   // 13. Subject follow-up & subject switching ("Show Unit 2", "Continue", "How many credits?", "Actually R20", "Switch to CS225")
+  // CRITICAL Repair.7 IDENTITY GUARD: detect explicit subject-name/alias switches (e.g. "DBMS Unit III" after "CS221 Unit I")
+  // and corpus-wide queries so we NEVER inherit the wrong subject code!
+  const aliasMention = codes.length === 0 ? detectSubjectAliasMention(normQ) : null;
+  const switchesToDifferentAlias =
+    Boolean(aliasMention) &&
+    prev.domain === "subject" &&
+    Boolean(prev.subjectCode) &&
+    !doesAliasMatchTitle(aliasMention!, prev.subjectTitle);
+  const isCorpusWide = codes.length === 0 && isCorpusWideSyllabusQuery(normQ);
+
+  if (isCorpusWide) {
+    return {
+      kind: "topic_switched",
+      nlu,
+      effectiveContext: {
+        ...createEmptyActiveContext(state.turnCount + 1),
+        domain: "semester_catalogue",
+        regulation: reg || (rejectedActiveReg ? "" : prev.regulation),
+        programme: prog,
+        department: dept || (rejectedActiveDept ? "" : prev.department),
+      },
+      resolvedRegulation: reg || (rejectedActiveReg ? "" : prev.regulation),
+      resolvedProgramme: prog,
+      resolvedDepartment: dept || (rejectedActiveDept ? "" : prev.department),
+      resolvedSemesterScope: "both",
+      resolvedCodes: [],
+      includeCredits: false,
+      includePeriods: false,
+      correctionsApplied: corrections,
+      topicSwitched: true,
+      preserveActiveContext: false,
+      forceSemesterFollowup: false,
+    };
+  }
+
+  if (switchesToDifferentAlias) {
+    const effReg = reg || (rejectedActiveReg ? "" : prev.regulation);
+    const effDept =
+      dept || (reg && reg !== prev.regulation ? "" : rejectedActiveDept ? "" : prev.department);
+    return {
+      kind: "topic_switched",
+      nlu,
+      effectiveContext: {
+        ...createEmptyActiveContext(state.turnCount + 1),
+        domain: "subject",
+        regulation: effReg,
+        programme: prog || (reg && reg !== prev.regulation ? "" : prev.programme),
+        department: effDept,
+      },
+      resolvedRegulation: effReg,
+      resolvedProgramme: prog || (reg && reg !== prev.regulation ? "" : prev.programme),
+      resolvedDepartment: effDept,
+      resolvedSemesterScope: "both",
+      resolvedCodes: [],
+      targetField: nlu.subjectField,
+      includeCredits: Boolean(nlu.includeCredits),
+      includePeriods: Boolean(nlu.includePeriods),
+      correctionsApplied: corrections,
+      ...(effReg && !reg
+        ? {
+            inheritedAssumption: `Switched subject to "${aliasMention!.rawMatch}" (discarded previous subject ${prev.subjectCode}); continuing under regulation ${effReg}${effDept ? ` · ${effDept}` : ""}.`,
+          }
+        : {}),
+      topicSwitched: true,
+      preserveActiveContext: false,
+      forceSemesterFollowup: false,
+    };
+  }
+
+  const isFormattingFollowupOnSubject =
+    prev.domain === "subject" &&
+    Boolean(prev.subjectCode) &&
+    codes.length === 0 &&
+    !aliasMention &&
+    /\b(?:only\s+(?:the\s+)?(?:main\s+|major\s+)?headings?|(?:main\s+)?headings?\s+only|only\s+(?:the\s+)?sub[\s-]?topics?|sub[\s-]?topics?\s+only|in\s+(?:a\s+)?table|table\s+format|numbered\s+list|bulleted\s+list|in\s+bullets?|in\s+numbers?|headings?\s+(?:in\s+)?bold|in\s+bold|bold\s+ga|separately|two\s+main\s+headings?|without\s+sub[\s-]?topics?|without\s+(?:main\s+)?headings?|full\s+syllabus|in\s+detail|briefly)\b/i.test(
+      normQ,
+    );
+
   const isBareSubjectFollowup =
     prev.domain === "subject" &&
     Boolean(prev.subjectCode) &&
     codes.length === 0 &&
     !rejectedActiveCode &&
+    !switchesToDifferentAlias &&
     nlu.intent !== "semester_catalogue" &&
     nlu.intent !== "regulation_qa" &&
     (isBareAttrOnActiveSubject ||
+      isFormattingFollowupOnSubject ||
       nlu.referencesPreviousDoc ||
       Boolean(nlu.unitFollowupMode) ||
       Boolean(nlu.unitNumber) ||
@@ -2234,7 +2328,9 @@ export function resolveTurnContext(
       !effReg &&
       prev.regulation &&
       !rejectedActiveReg &&
-      (nlu.switchesSubject ||
+      (prev.domain === "subject" ||
+        prev.domain === "semester_catalogue" ||
+        nlu.switchesSubject ||
         corrections.some((c) => c.kind === "subject_code") ||
         /\b(what\s+about|how\s+about|and|now)\b/i.test(question))
     ) {
@@ -2467,7 +2563,13 @@ export function commitTurnToState(
   }
 
   let nextEntities: ResultEntity[] = [];
-  if (opts.entities && opts.entities.length > 0) {
+  if (
+    (res.kind === "ordinal_resolved" || Boolean(res.resolvedFromListNote)) &&
+    prevState.lastResultEntities.some((e) => e.kind === "semester_course")
+  ) {
+    // Keep the semester course list available so consecutive ordinal picks ("1st subject" -> "3rd subject" -> "2nd lab") work!
+    nextEntities = prevState.lastResultEntities;
+  } else if (opts.entities && opts.entities.length > 0) {
     nextEntities = opts.entities.slice(0, MAX_RESULT_ENTITIES).map(compactEntity);
     if (
       nextCtx.domain === "subject" &&
@@ -2479,12 +2581,6 @@ export function commitTurnToState(
   } else if (nextCtx.domain === "semester_catalogue" && opts.documentMatched) {
     const parsedSem = parseSemesterResultEntitiesFromAnswer(opts.answer);
     nextEntities = parsedSem ? parsedSem.entities.map(compactEntity) : [];
-  } else if (
-    res.kind === "ordinal_resolved" &&
-    prevState.lastResultEntities.some((e) => e.kind === "semester_course")
-  ) {
-    // Keep the semester course list available so consecutive ordinal picks ("2nd one", then "3rd one") work!
-    nextEntities = prevState.lastResultEntities;
   } else if (opts.source && opts.documentMatched) {
     const kind: ResultEntityKind =
       nextCtx.domain === "regulation"

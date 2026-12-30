@@ -80,9 +80,17 @@ export type AnswerContractExcludedField =
   | "units"
   | "outcomes";
 
+export type AnswerSyllabusMode =
+  "hierarchy" | "headings_only" | "subtopics_only" | "table" | "numbered" | "bulleted";
+
 export type AnswerContract = {
   questionType: AnswerQuestionType;
   outputFormat: AnswerOutputFormat;
+  syllabusMode?: AnswerSyllabusMode | undefined;
+  syllabusListStyle?: "numbered" | "bulleted" | undefined;
+  exactHeadingCount?: number | undefined;
+  boldHeadings?: boolean | undefined;
+  corpusWide?: boolean | undefined;
   requestedFields: AnswerContractField[];
   excludedFields: AnswerContractExcludedField[];
   exactItemCount?: number | undefined;
@@ -222,9 +230,13 @@ export function buildAnswerContract(
     Boolean(baseOc?.onlyFlag) ||
     (/\b(?:only|just)\b/.test(q) && !/\bnot\s+only\b/.test(q) && !/\bonly\s+one\b/.test(q));
 
-  // Explicit format cues
+  // Explicit format cues (allow bare trailing "table" when NOT "timetable")
   const wantsTable =
-    /\b(?:in\s+(?:a\s+)?table|table\s+format|as\s+(?:a\s+)?table|tabular(?:\s+format)?)\b/.test(q);
+    /\b(?:in\s+(?:a\s+)?table|table\s+format|as\s+(?:a\s+)?table|tabular(?:\s+format)?)\b/.test(
+      q,
+    ) ||
+    (/(?<!time\s)(?<!time)\btable(?:\s+(?:please|pls))?[.!?]*$/i.test(q) &&
+      !/\btime\s*table/i.test(q));
   const wantsPoints =
     /\b(?:in\s+(?:bullet\s+)?points?|bullet\s+points?|key\s+points?|\d+\s+(?:simple\s+|short\s+|key\s+|brief\s+)?points?|(?:one|two|three|four|five|six|seven|eight|nine|ten)\s+(?:simple\s+|short\s+|key\s+|brief\s+)?points?|as\s+bullets?)\b/.test(
       q,
@@ -364,13 +376,60 @@ export function buildAnswerContract(
   const exactItemCount = parseExactItemCount(q);
   const questionType = mapQuestionType(parsed, q);
 
+  // Repair.7 Universal Syllabus Formatting Directives
+  // Guard with negative lookbehind so "unit one headings" / "unit 1 headings" never sets exactHeadingCount = 1!
+  const headingCountM = q.match(
+    /(?<!\bunit\s+)\b(?:exactly\s+|give\s+(?:me\s+)?(?:the\s+)?|show\s+(?:me\s+)?(?:the\s+)?|only\s+(?:the\s+)?|list\s+(?:the\s+)?)?([1-9]|one|two|three|four|five|six)\s+(?:main\s+)?(?:headings?|sections?|major\s+topics?)\b/i,
+  );
+  const exactHeadingCount = headingCountM?.[1]
+    ? (WORD_NUM_MAP[headingCountM[1].toLowerCase()] ?? Number.parseInt(headingCountM[1], 10))
+    : undefined;
+  const boldHeadings = !/\b(?:without|no|exclude|omit)\s+bold\b/.test(q);
+  const wantsHeadingsOnly =
+    /\b(?:only\s+(?:the\s+)?(?:main\s+|major\s+)?headings?|(?:main\s+|major\s+)?headings?\s+only|just\s+(?:the\s+)?(?:main\s+)?headings?|list\s+(?:all\s+)?(?:the\s+)?(?:main\s+|major\s+)?headings?|only\s+(?:the\s+)?main\s+topics?|main\s+topics?\s+only|without\s+sub[\s-]?topics?|exclude\s+sub[\s-]?topics?|no\s+sub[\s-]?topics?|headings?\s+bold|headings?\s+in\s+bold)\b/.test(
+      q,
+    ) ||
+    (Boolean(exactHeadingCount) &&
+      !/\b(?:sub[\s-]?topics?|full\s+syllabus|topics?\s+under|details?)\b/.test(q));
+  const wantsSubtopicsOnly =
+    /\b(?:only\s+(?:the\s+)?sub[\s-]?topics?|sub[\s-]?topics?\s+only|just\s+(?:the\s+)?sub[\s-]?topics?|without\s+(?:main\s+)?headings?|exclude\s+(?:main\s+)?headings?|no\s+(?:main\s+)?headings?)\b/.test(
+      q,
+    );
+  const wantsNumbered = /\b(?:numbered\s+list|in\s+numbered|numbered\s+format|in\s+numbers)\b/.test(
+    q,
+  );
+  const wantsBulleted = /\b(?:bulleted\s+list|in\s+bulleted|bullet\s+points?|in\s+bullets?)\b/.test(
+    q,
+  );
+  const corpusWide =
+    !parsed.unitNumber &&
+    /\b(?:all|every|complete|entire)\b/.test(q) &&
+    /\b(?:subjects?|syllabi|syllabus|courses?|knowledge\s+base|corpus|repository)\b/.test(q) &&
+    /\b(?:unit\s+headings?|units?\s+and\s+headings?|unit[\s-]*wise|all\s+units?|headings?|parsed\s+units?|structure|sub[\s-]?topics?|knowledge\s+base|corpus)\b/.test(
+      q,
+    );
+
+  let syllabusMode: AnswerSyllabusMode | undefined;
+  if (wantsTable) syllabusMode = "table";
+  else if (wantsSubtopicsOnly) syllabusMode = "subtopics_only";
+  else if (wantsHeadingsOnly) syllabusMode = "headings_only";
+  else if (wantsNumbered) syllabusMode = "numbered";
+  else if (wantsBulleted) syllabusMode = "bulleted";
+  else if (
+    parsed.unitNumber ||
+    parsed.syllabusSection === "unit_topics" ||
+    /\b(?:full\s+syllabus|topics?\s+separately|separate\s+headings?)\b/.test(q)
+  ) {
+    syllabusMode = "hierarchy";
+  }
+
   let outputFormat: AnswerOutputFormat = "auto";
   if (linksOnlyCue) outputFormat = "links_only";
   else if (datesOnlyCue) outputFormat = "dates_only";
   else if (wantsCompare && wantsTable) outputFormat = "comparison_table";
   else if (wantsTable) outputFormat = "table";
   else if (namesOnlyCue) outputFormat = "names_only";
-  else if (wantsPoints) outputFormat = "points";
+  else if (wantsPoints || wantsNumbered || wantsBulleted) outputFormat = "points";
   else if (wantsList) outputFormat = "list";
   else if (questionType === "semester_subjects") outputFormat = "table";
   else if (questionType === "subject_metadata") outputFormat = "metadata_only";
@@ -387,9 +446,19 @@ export function buildAnswerContract(
       !wantsLinks) ||
     (questionType === "subject_metadata" && !wantsLinks);
 
+  const syllabusListStyle: "numbered" | "bulleted" | undefined = wantsNumbered
+    ? "numbered"
+    : wantsBulleted
+      ? "bulleted"
+      : undefined;
   return {
     questionType,
     outputFormat,
+    ...(syllabusMode ? { syllabusMode } : {}),
+    ...(syllabusListStyle ? { syllabusListStyle } : {}),
+    ...(exactHeadingCount !== undefined ? { exactHeadingCount } : {}),
+    boldHeadings,
+    ...(corpusWide ? { corpusWide: true } : {}),
     requestedFields: Array.from(requested),
     excludedFields: Array.from(excluded),
     ...(exactItemCount !== undefined ? { exactItemCount } : {}),
@@ -815,10 +884,12 @@ export function validateAndRepairResponse(input: ValidateRepairInput): ValidateR
     }
 
     // 5. Output projection: `points` with optional `exactItemCount`
+    //    (SKIP flattening when `syllabusMode` already produced structured hierarchy/headings/subtopics/numbered/bulleted!)
     if (
       contract.outputFormat === "points" &&
       !text.includes("|") &&
-      contract.questionType !== "calculation"
+      contract.questionType !== "calculation" &&
+      !contract.syllabusMode
     ) {
       const pts = splitGroundedPoints(text);
       if (pts.length > 0) {

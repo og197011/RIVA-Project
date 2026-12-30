@@ -265,12 +265,93 @@ function tablesToCsv(blocks: MessageBlock[]): string {
     .join("\n\n");
 }
 
+function renderInlineBold(text: string, keyPrefix: string) {
+  const parts = text.split(/(\*\*[^*]+\*\*)/g);
+  return parts.map((part, idx) => {
+    if (part.startsWith("**") && part.endsWith("**") && part.length > 4) {
+      return (
+        <strong key={`${keyPrefix}-b-${idx}`} className="font-bold text-[#0d2a5c]">
+          {part.slice(2, -2)}
+        </strong>
+      );
+    }
+    return <span key={`${keyPrefix}-s-${idx}`}>{part}</span>;
+  });
+}
+
+function renderFormattedTextBlock(content: string, keyPrefix: string) {
+  const lines = content.split("\n");
+  const hasRichStructure = lines.some(
+    (l) =>
+      /\*\*[^*]+\*\*/.test(l) ||
+      /^UNIT\s+(?:I|II|III|IV|V|VI)$/i.test(l.trim()) ||
+      /^\s{2,}[-•]\s+/.test(l),
+  );
+  if (!hasRichStructure) {
+    return content;
+  }
+  return (
+    <div className="space-y-0.5 whitespace-normal">
+      {lines.map((line, li) => {
+        const trimmed = line.trim();
+        if (!trimmed) return <div key={`${keyPrefix}-sp-${li}`} className="h-1" />;
+        if (/^UNIT\s+(?:I|II|III|IV|V|VI)$/i.test(trimmed)) {
+          return (
+            <div
+              key={`${keyPrefix}-u-${li}`}
+              className="mt-1 text-[12px] font-extrabold tracking-wide text-[#0d2a5c]"
+            >
+              {trimmed.toUpperCase()}
+            </div>
+          );
+        }
+        if (/^\s{2,}[-•]\s+/.test(line)) {
+          const item = line.replace(/^\s{2,}[-•]\s+/, "").trim();
+          return (
+            <div
+              key={`${keyPrefix}-n-${li}`}
+              className="flex items-start gap-1.5 pl-6 text-[12.5px]"
+            >
+              <span className="mt-[6px] h-1.5 w-1.5 shrink-0 rounded-full border border-[#0d2a5c]" />
+              <span>{renderInlineBold(item, `${keyPrefix}-ni-${li}`)}</span>
+            </div>
+          );
+        }
+        if (/^[-•]\s+/.test(trimmed)) {
+          const item = trimmed.replace(/^[-•]\s+/, "").trim();
+          return (
+            <div
+              key={`${keyPrefix}-l-${li}`}
+              className="flex items-start gap-1.5 pl-2 text-[12.5px]"
+            >
+              <span className="mt-[6px] h-1.5 w-1.5 shrink-0 rounded-full bg-[#0d2a5c]" />
+              <span>{renderInlineBold(item, `${keyPrefix}-li-${li}`)}</span>
+            </div>
+          );
+        }
+        if (/^\*\*[^*]+\*\*$/.test(trimmed)) {
+          return (
+            <div key={`${keyPrefix}-h-${li}`} className="pt-1 text-[13px] font-bold text-[#0d2a5c]">
+              <strong>{trimmed.slice(2, -2)}</strong>
+            </div>
+          );
+        }
+        return (
+          <div key={`${keyPrefix}-p-${li}`} className="text-[13px] leading-relaxed">
+            {renderInlineBold(line, `${keyPrefix}-pi-${li}`)}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
 function renderBlocks(blocks: MessageBlock[]) {
   return blocks.map((b, bi) => {
     if (b.kind === "text") {
       return (
         <div key={`t-${bi}`} className={bi > 0 ? "mt-2.5" : ""}>
-          {b.content}
+          {renderFormattedTextBlock(b.content, `t-${bi}`)}
         </div>
       );
     }
@@ -303,7 +384,7 @@ function renderBlocks(blocks: MessageBlock[]) {
                           : ""
                     }`}
                   >
-                    {cell}
+                    {renderInlineBold(cell, `tbl-${bi}-${ri}-${ci}`)}
                   </td>
                 ))}
               </tr>
