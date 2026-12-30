@@ -24,6 +24,7 @@ import {
 } from "@/lib/riva-intent-v4";
 import {
   answerAcademicCalendar,
+  answerAllRegulations,
   answerCatalogueStats,
   answerExamTimetables,
   answerIndividualSubject,
@@ -31,12 +32,20 @@ import {
   answerNavigationHelp,
   answerPluralEntityFollowup,
   answerRegulationClause,
+  answerRegulationComparison,
   answerSemesterCatalogue,
   buildProvenanceFromAnswer,
   buildResultEntitiesFromAnswer,
   detectSemesterBranch,
   tryAnswerSpecificFee,
 } from "@/lib/riva-answerers";
+import { normalizeStudentQuery } from "@/lib/riva-nlu-normalize";
+import {
+  buildAnswerContract,
+  validateAndRepairResponse,
+  type AnswerContract,
+  type ContractValidationChecks,
+} from "@/lib/riva-contract";
 import {
   buildSignedEnvelope,
   commitTurnToState,
@@ -117,6 +126,21 @@ export type AskAiMeta = {
   fallbackReason?: string | undefined;
 };
 
+export type AskFreshnessMeta = {
+  datasetVerifiedDate?: string | undefined;
+  kbVersion: string;
+  publicationDate?: string | undefined;
+  academicYear?: string | undefined;
+  regulation?: string | undefined;
+};
+
+export type AskNluMeta = {
+  confidenceLevel: "high" | "medium" | "low";
+  confidenceScore: number;
+  tenglishDetected: boolean;
+  editsCount: number;
+};
+
 export type AskResponseBody = StrictRetrievalResult & {
   contextEnvelope?: SignedContextEnvelope | undefined;
   activeContext?: ActiveContext | undefined;
@@ -124,6 +148,11 @@ export type AskResponseBody = StrictRetrievalResult & {
   conflicts?: SourceConflict[] | undefined;
   followUpSuggestions?: string[] | undefined;
   qualityChecks?: AskQualityChecks | undefined;
+  contract?: AnswerContract | undefined;
+  validationChecks?: ContractValidationChecks | undefined;
+  suppressLinks?: boolean | undefined;
+  freshness?: AskFreshnessMeta | undefined;
+  nluMeta?: AskNluMeta | undefined;
   aiMeta?: AskAiMeta | undefined;
 };
 
@@ -204,6 +233,9 @@ const STOP = new Set([
   "list",
   "official",
   "college",
+  "info",
+  "information",
+  "details",
 ]);
 
 function tokens(s: string): string[] {
@@ -215,8 +247,8 @@ function tokens(s: string): string[] {
 }
 
 function scoreKbChunk(question: string, chunk: KbChunk): number {
-  const q = question.toLowerCase();
-  const qTokens = tokens(question);
+  const q = normalizeStudentQuery(question).normalized.toLowerCase();
+  const qTokens = tokens(q);
   if (qTokens.length === 0) return 0;
 
   let rawScore = 0;
@@ -776,8 +808,9 @@ async function dispatchSingleTurn(
   resolution: TurnResolution,
 ): Promise<DispatchOutcome> {
   const parsed = resolution.nlu;
-  const rawRegs = extractAllRegulations(question);
-  const rawCodes = extractSubjectCodes(question);
+  const normQ = parsed.normalizedQuery ?? question;
+  const rawRegs = extractAllRegulations(normQ);
+  const rawCodes = extractSubjectCodes(normQ);
 
   // Early resolution error/clarification returns from M1 Context Engine
   if (
@@ -832,9 +865,9 @@ async function dispatchSingleTurn(
   // Check conflicting / dual regulations for ONE explicit subject code
   const reg = resolution.resolvedRegulation;
   const codes = resolution.resolvedCodes;
-  const branch = detectBranch(question);
-  const prog = resolution.resolvedProgramme || detectProgramme(question);
-  const explicitSemBranch = detectSemesterBranch(question);
+  const branch = detectBranch(normQ);
+  const prog = resolution.resolvedProgramme || detectProgramme(normQ);
+  const explicitSemBranch = detectSemesterBranch(normQ);
 
   const nonNegRegs = rawRegs.filter(
     (r) =>
@@ -994,7 +1027,7 @@ async function dispatchSingleTurn(
 
   // Navigation help
   if (parsed.intent === "navigation_help" && parsed.navigationTarget) {
-    const navAns = answerNavigationHelp(parsed.navigationTarget);
+    const navAns = answerNavigationHelp(parsed.navigationTarget, question);
     return {
       payload: {
         schemaVersion: "4.1.0",
@@ -1018,6 +1051,116 @@ async function dispatchSingleTurn(
           },
           verificationStatus: "verified_official",
           sourcePage: navAns.sourceUrl,
+        },
+      ],
+      conflicts: [],
+      allowAiSynthesis: false,
+    };
+  }
+
+  // Feature 6 (explicitly excluded): Honest faculty directory / cabin exclusion (zero invented names/rooms/contacts!)
+  if (
+    codes.length === 0 &&
+    /\b(?:hod|faculty|professor|prof\.?|lecturer|teacher|staff)\b/i.test(question) &&
+    /\b(?:room\s*(?:no|number)?|cabin|office|phone|mobile|contact|email|extension|desk|where\s+(?:is|sits?)|availability|timings?)\b/i.test(
+      question,
+    )
+  ) {
+    return {
+      payload: {
+        schemaVersion: "4.1.0",
+        ok: true,
+        status: "no_matching_document",
+        query: question,
+        answer:
+          "Faculty directory details (names, cabin/room numbers, designations, contacts, and availability) are not included in RIVA yet. RIVA never invents faculty names or room numbers.\n\n" +
+          "Please verify directly on the official department pages at https://rvrjcce.ac.in.",
+        answerFound: false,
+        documentMatched: false,
+        mode: "rvrjc",
+        sourceLabel: "Official RVRJC Website",
+        sourceUrl: "https://rvrjcce.ac.in",
+        reason: "faculty_directory_excluded",
+        confidence: 0.95,
+      },
+      entities: [],
+      provenance: [],
+      conflicts: [],
+      allowAiSynthesis: false,
+    };
+  }
+
+  // Feature 1: Regulation comparison ("Compare R24 and R20", "Compare these two regulations in table format")
+  if (parsed.intent === "comparison" && codes.length === 0 && rawRegs.length >= 2) {
+    const comp = answerRegulationComparison(rawRegs[0]!, rawRegs[1]!, prog || "BTECH");
+    return {
+      payload: {
+        schemaVersion: "4.1.0",
+        ok: true,
+        query: question,
+        mode: "rvrjc",
+        ...comp,
+      },
+      entities: [],
+      provenance: comp.documentMatched
+        ? [
+            {
+              sourceId: `REG-COMP-${rawRegs[0]}-${rawRegs[1]}`,
+              dataset: "regulations_clauses",
+              title: `${rawRegs[0]} vs ${rawRegs[1]} Official Regulations`,
+              identity: {
+                regulation: `${rawRegs[0]}/${rawRegs[1]}`,
+                programme: prog || "BTECH",
+                department: "INSTITUTIONAL",
+                subjectCode: "",
+                documentType: "Regulation Comparison",
+              },
+              verificationStatus: "verified_official",
+              sourcePage: "https://rvrjcce.ac.in/xacademicregulations.php",
+            },
+          ]
+        : [],
+      conflicts: [],
+      allowAiSynthesis: false,
+    };
+  }
+
+  // Feature 1: List all available regulations (with honest note when excluding discontinued ones)
+  if (
+    parsed.intent === "regulation_qa" &&
+    codes.length === 0 &&
+    !reg &&
+    /\b(?:all|available|list|show)\b/i.test(question) &&
+    /\bregulations?\b/i.test(question)
+  ) {
+    const regBooklets = await getRegulationClauses(request);
+    const excludeDisc = /\b(?:discontinued|obsolete|outdated|old|expired|active\s+only)\b/i.test(
+      question,
+    );
+    const listAns = answerAllRegulations(regBooklets, { excludeDiscontinued: excludeDisc });
+    return {
+      payload: {
+        schemaVersion: "4.1.0",
+        ok: true,
+        query: question,
+        mode: "rvrjc",
+        ...listAns,
+      },
+      entities: [],
+      provenance: [
+        {
+          sourceId: "REG-ALL",
+          dataset: "regulations_clauses",
+          title: "All Official Academic Regulations",
+          identity: {
+            regulation: "ALL",
+            programme: "ALL",
+            department: "INSTITUTIONAL",
+            subjectCode: "",
+            documentType: "Regulation List",
+          },
+          verificationStatus: "verified_official",
+          sourcePage: "https://rvrjcce.ac.in/xacademicregulations.php",
         },
       ],
       conflicts: [],
@@ -1313,8 +1456,8 @@ async function dispatchSingleTurn(
       resolution.kind === "clarification_resolved" &&
       resolution.effectiveContext.subjectSection === "theory");
   const isQbRequest =
-    /\b(question\s*bank|model\s*question|model\s*paper|question\s*paper|previous\s*paper)\b/i.test(
-      question,
+    /\b(question\s*bank|model\s*question|model\s*paper|question\s*paper|previous\s*papers?)\b/i.test(
+      normQ,
     );
 
   if (codes.length === 1 && !isQbRequest && parsed.intent !== "comparison") {
@@ -2045,12 +2188,9 @@ async function dispatchSingleTurn(
   }
 
   if (strict.reason !== "defer_to_institutional_kb") {
-    if (
-      strict.status === "notice_results" &&
-      strict.notices &&
-      /\bexam/i.test(question) &&
-      !/\bcalendar/i.test(question)
-    ) {
+    // Final Repair.6 Feature 2 + Freshness: preserve precisely filtered `strict.notices`
+    // (year/month/fee/semester/dept/reg) AND honestly label future-dated Exam End Dates!
+    if (strict.status === "notice_results" && strict.notices && strict.notices.length > 0) {
       const todayInt = Number(new Date().toISOString().slice(0, 10).replace(/-/g, ""));
       const parseDmy = (s: string) => {
         const m = s.match(/(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})/);
@@ -2058,57 +2198,29 @@ async function dispatchSingleTurn(
           ? Number(`${m[3]}${m[2].padStart(2, "0")}${m[1].padStart(2, "0")}`)
           : 0;
       };
-      const examOnly = notices
-        .filter((n) => n.category === "examination" && (!reg || n.regulation === reg))
-        .sort((a, b) => parseDmy(b.publication_date) - parseDmy(a.publication_date))
-        .slice(0, 8);
-      const lines = [
-        `📢 Official Examination Notices & Time Tables${reg ? ` (${reg})` : ""} (academic calendars excluded):`,
-        "",
-      ];
-      for (const n of examOnly) {
-        const dInt = parseDmy(n.publication_date);
-        const tag =
-          dInt > todayInt
-            ? "Upcoming / Scheduled Exam End Date"
-            : n.publication_date
-              ? "Exam End Date"
-              : `Collected ${n.collection_date}`;
-        lines.push(
-          `• ${n.title.slice(0, 145)} [${n.department}${n.regulation ? ` · ${n.regulation}` : ""} · ${n.publication_date ? `${n.publication_date} — ${tag}` : tag}]`,
-        );
-      }
-      lines.push("");
-      lines.push(
-        "Note: Future-dated entries reflect scheduled Examination End Dates published by the Examination Cell, not past publication dates.",
+      const hasFutureExam = strict.notices.some(
+        (n) => n.category === "examination" && parseDmy(n.publication_date) > todayInt,
       );
+      const annotatedNotices = strict.notices.map((n) =>
+        n.category === "examination" && parseDmy(n.publication_date) > todayInt
+          ? { ...n, title: `${n.title} [Future-dated Exam End Date]` }
+          : n,
+      );
+      const annotatedAnswer = hasFutureExam
+        ? `${strict.answer}\n\nNote: Future-dated examination entries reflect scheduled Examination End Dates (upcoming), not past publication dates.`
+        : strict.answer;
       const builtNotices = buildProvenanceFromAnswer(
-        { kind: "notices", items: examOnly },
+        { kind: "notices", items: strict.notices },
         question,
       );
       return {
         payload: {
+          ...(strict as unknown as Record<string, unknown>),
           schemaVersion: "4.1.0",
-          ok: true,
-          status: "notice_results",
-          query: question,
-          answer: lines.join("\n"),
-          answerFound: examOnly.length > 0,
-          documentMatched: examOnly.length > 0,
-          mode: "rvrjc",
-          notices: examOnly.map((n) => ({
-            ...n,
-            title:
-              parseDmy(n.publication_date) > todayInt
-                ? `${n.title} [Future-dated Exam End Date]`
-                : n.title,
-          })),
-          sourceLabel: "Official Examination Time Tables",
-          sourceUrl: "https://rvrjcce.ac.in/xexamtimetables.php",
-          reason: "exam_notices_separated_from_calendars",
-          confidence: 0.92,
+          notices: annotatedNotices,
+          answer: annotatedAnswer,
         },
-        entities: buildResultEntitiesFromAnswer({ kind: "notices", items: examOnly }),
+        entities: buildResultEntitiesFromAnswer({ kind: "notices", items: strict.notices }),
         provenance: builtNotices.provenance,
         conflicts: builtNotices.conflicts,
         allowAiSynthesis: false,
@@ -2880,34 +2992,105 @@ export const Route = createFileRoute("/api/public/ask")({
             : {}),
         });
 
-        // 11. R5 Quality Verification Gate & Follow-Up Suggestions
-        const qRes = verifyResponseQuality({
-          query: question,
+        // 11. Final Repair.6 Central Answer Contract Validation & Deterministic Repair
+        const statsForFresh = await getStats(request).catch(() => null);
+        const datasetVerifiedDate = statsForFresh?.generated_at_utc
+          ? statsForFresh.generated_at_utc.slice(0, 10)
+          : undefined;
+        const contract = buildAnswerContract(question, parsed, {
+          regulation: resolution.resolvedRegulation,
+          programme: resolution.resolvedProgramme,
+          department: resolution.resolvedDepartment,
+          ...(resolution.resolvedSemesterNumber !== undefined
+            ? { semester: resolution.resolvedSemesterNumber }
+            : {}),
+          subjectCodes: resolution.resolvedCodes.map((c) => c.raw),
+        });
+        const repaired = validateAndRepairResponse({
+          question,
+          contract,
           answer: finalAnswer,
           answerFound: Boolean(payload["answerFound"]),
           documentMatched: Boolean(payload["documentMatched"]),
           status: String(payload["status"] ?? ""),
           reason: String(payload["reason"] ?? ""),
-          activeContext: nextState.activeContext,
-          provenance: outcome.provenance,
           sourceUrl: typeof payload["sourceUrl"] === "string" ? payload["sourceUrl"] : undefined,
           pdfUrl: typeof payload["pdfUrl"] === "string" ? payload["pdfUrl"] : undefined,
+          provenance: outcome.provenance,
+          entities: nextState.lastResultEntities,
+          activeContext: nextState.activeContext,
+        });
+        const verifiedProv = repaired.provenance?.map((p) => ({
+          ...p,
+          ...(datasetVerifiedDate ? { lastVerifiedDate: datasetVerifiedDate } : {}),
+          documentVersion: "kb_v4",
+        }));
+        const firstPubDate =
+          (sourceForCommit as { publicationDate?: string } | undefined)?.publicationDate ||
+          verifiedProv?.find((p) => p.publicationDate)?.publicationDate ||
+          undefined;
+        const firstAcadYear = verifiedProv?.find((p) => p.academicYear)?.academicYear || undefined;
+        const freshness: AskFreshnessMeta = {
+          kbVersion: "kb_v4",
+          ...(datasetVerifiedDate ? { datasetVerifiedDate } : {}),
+          ...(firstPubDate ? { publicationDate: firstPubDate } : {}),
+          ...(firstAcadYear ? { academicYear: firstAcadYear } : {}),
+          ...(nextState.activeContext.regulation
+            ? { regulation: nextState.activeContext.regulation }
+            : {}),
+        };
+        const nluMeta: AskNluMeta = {
+          confidenceLevel: parsed.nluConfidence ?? "high",
+          confidenceScore: parsed.nluScore ?? 0.98,
+          tenglishDetected: Boolean(parsed.tenglishDetected),
+          editsCount: parsed.nluEdits?.length ?? 0,
+        };
+
+        // 12. R5 Quality Verification Gate & Follow-Up Suggestions
+        const qRes = verifyResponseQuality({
+          query: question,
+          answer: repaired.answer,
+          answerFound: Boolean(payload["answerFound"]),
+          documentMatched: Boolean(payload["documentMatched"]),
+          status: String(payload["status"] ?? ""),
+          reason: String(payload["reason"] ?? ""),
+          activeContext: nextState.activeContext,
+          provenance: verifiedProv,
+          sourceUrl: repaired.sourceUrl,
+          pdfUrl: repaired.pdfUrl,
           source: sourceForCommit as StrictRetrievalResult["source"],
           aiMeta,
           intent: parsed.intent,
           resultEntities: nextState.lastResultEntities,
         });
 
-        return respond({
+        const finalPayload: Record<string, unknown> = {
           ...payload,
+          answer: repaired.answer,
+        };
+        if (repaired.suppressLinks) {
+          delete finalPayload["sourceUrl"];
+          delete finalPayload["pdfUrl"];
+        } else {
+          if (repaired.sourceUrl) finalPayload["sourceUrl"] = repaired.sourceUrl;
+          if (repaired.pdfUrl) finalPayload["pdfUrl"] = repaired.pdfUrl;
+        }
+
+        return respond({
+          ...finalPayload,
           activeContext: nextState.activeContext,
           ...(rl.sessionId
             ? { contextEnvelope: buildSignedEnvelope(nextState, rl.sessionId) }
             : {}),
-          ...(outcome.provenance.length > 0 ? { provenance: outcome.provenance } : {}),
+          ...(verifiedProv && verifiedProv.length > 0 ? { provenance: verifiedProv } : {}),
           ...(outcome.conflicts.length > 0 ? { conflicts: outcome.conflicts } : {}),
-          followUpSuggestions: qRes.followUpSuggestions,
+          followUpSuggestions: repaired.suppressLinks ? [] : qRes.followUpSuggestions,
           qualityChecks: qRes.qualityChecks,
+          contract,
+          validationChecks: repaired.validationChecks,
+          suppressLinks: repaired.suppressLinks,
+          freshness,
+          nluMeta,
           aiMeta,
         });
       },

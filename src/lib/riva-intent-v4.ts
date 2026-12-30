@@ -1,5 +1,7 @@
+import { normalizeStudentQuery, type NluConfidenceLevel, type NluEdit } from "./riva-nlu-normalize";
+
 /**
- * RIVA Structured Natural-Language Intent Parser (v4.1 — deterministic, zero LLM API key required).
+ * RIVA Structured Natural-Language Intent Parser (v4.6 — deterministic, zero LLM API key required).
  *
  * Cleanly separates intent understanding from document retrieval:
  *   - A future optional LLM understanding layer can emit this exact `ParsedIntent` shape
@@ -163,6 +165,11 @@ export type ParsedIntent = {
   pronounRef?: PronounReferenceType | undefined;
   singularReference?: boolean | undefined;
   pluralReference?: boolean | undefined;
+  nluConfidence?: NluConfidenceLevel | undefined;
+  nluScore?: number | undefined;
+  nluEdits?: NluEdit[] | undefined;
+  tenglishDetected?: boolean | undefined;
+  normalizedQuery?: string | undefined;
   calculatorCue?: CalculatorCue | undefined;
   institutionalSubtopic?: InstitutionalSubtopic | undefined;
   contextDomainHint?: ContextDomainHint | undefined;
@@ -346,11 +353,21 @@ function detectSemesterScope(q: string): { scope: SemesterScopeRequest; explicit
   const hasSubj =
     /\b(subjects?|courses?|papers?|titles?|codes?|syllabus|syllabi|curriculum|scheme)\b/.test(q);
   const hasAll = /\b(all(?:\s+(?:subjects?|courses?|papers?))?|both|everything)\b/.test(q);
-  const onlyLab =
-    /\b(?:only|just)\s+(?:the\s+)?(?:labs?|laborator(?:y|ies)|practicals?)\b|\b(?:labs?|laborator(?:y|ies)|practicals?)\s+only\b/.test(
+  const allLabs =
+    /\ball\s+(?:the\s+)?(?:labs?|laborator(?:y|ies)|practicals?)(?:\s+(?:subjects?|courses?|papers?))?\b/.test(
       q,
     );
+  const notOnlyLabs = /\bnot\s+only\s+(?:the\s+)?(?:labs?|laborator(?:y|ies)|practicals?)\b/.test(
+    q,
+  );
+  const onlyLab =
+    !notOnlyLabs &&
+    (allLabs ||
+      /\b(?:only|just)\s+(?:the\s+)?(?:labs?|laborator(?:y|ies)|practicals?)\b|\b(?:labs?|laborator(?:y|ies)|practicals?)\s+only\b/.test(
+        q,
+      ));
   const onlyTheory =
+    !/\bnot\s+only\s+(?:the\s+)?theory\b/.test(q) &&
     /\b(?:only|just)\s+(?:the\s+)?theory(?:\s+subjects?|\s+courses?)?\b|\btheory(?:\s+subjects?|\s+courses?)?\s+only\b|\bwhat\s+about\s+theory\b|\band\s+theory\b|\bhow\s+about\s+theory\b|\btheory\s*\?/.test(
       q,
     );
@@ -526,31 +543,7 @@ export function detectSyllabusSection(text: string): SyllabusSectionRequest {
 }
 
 export function normalizeTypos(text: string): string {
-  return text
-    .replace(/\batend[ae]nce\b|\battendence\b/g, "attendance")
-    .replace(/\bshortge\b|\bshrtage\b/g, "shortage")
-    .replace(/\bcondon\b(?=\s|$|[?.!,])/g, "condonation")
-    .replace(/\bsylabus\b|\bsilabus\b|\bsyallbus\b|\bsyllabuss\b|\bsyllbus\b/g, "syllabus")
-    .replace(/\bsemister\b|\bsemster\b|\bsmester\b|\bsemseter\b|\bsemestr\b/g, "semester")
-    .replace(
-      /\blabortory\b|\blaboratry\b|\blabratory\b|\blabrotory\b|\blaborotory\b/g,
-      "laboratory",
-    )
-    .replace(/\bpracticle\b|\bpratical\b/g, "practical")
-    .replace(/\bcredts\b|\bcredtis\b|\bcrdeits\b|\bcerdits\b/g, "credits")
-    .replace(/\bperoids\b|\bperiots\b|\bpeiods\b|\bpreriods\b/g, "periods")
-    .replace(/\bsubjets\b|\bsubejcts\b|\bsubjcts\b|\bsubjcets\b/g, "subjects")
-    .replace(/\bcourss\b|\bcouses\b|\bcorse\b/g, "course")
-    .replace(/\bcurriculam\b|\bcuricullum\b|\bcurriculumn\b/g, "curriculum")
-    .replace(/\boutcoms\b/g, "outcomes")
-    .replace(/\bobjctives\b|\bobjectivs\b/g, "objectives")
-    .replace(/\bexaminaton\b|\bexamintion\b/g, "examination")
-    .replace(/\bnotificaton\b/g, "notification")
-    .replace(/\btimetabl\b/g, "timetable")
-    .replace(/\bcalender\b/g, "calendar")
-    .replace(/\btextbok\b/g, "textbook")
-    .replace(/\boutlne\b/g, "outline")
-    .replace(/\bregulatn\b|\bregualtion\b/g, "regulation");
+  return normalizeStudentQuery(text).normalized.toLowerCase();
 }
 
 function detectUnitFollowupMode(q: string): UnitFollowupMode | undefined {
@@ -827,8 +820,12 @@ export function detectPronounReference(
     return { pronounRef: "none", singular: false, plural: false };
   }
 
-  // Plural references ("these", "those", "all of them", "their credits", "their PDFs")
-  if (/\btheir\s+(?:pdfs?|links?|documents?|files?)\b/.test(q)) {
+  // Plural references ("these", "those", "all of them", "their credits", "their PDFs", "which PDFs are available?")
+  if (
+    /\btheir\s+(?:pdfs?|links?|documents?|files?)\b/.test(q) ||
+    /\bwhich\s+(?:official\s+)?pdfs?\s+(?:are\s+)?available\b/.test(q) ||
+    /^\s*(?:only\s+)?(?:the\s+)?(?:official\s+)?pdfs?(?:\s+links?)?(?:\s+only)?\s*[?.!]*$/.test(q)
+  ) {
     return { pronounRef: "plural_pdfs", singular: false, plural: true };
   }
   if (/\btheir\s+credits?\b/.test(q)) {
@@ -1091,8 +1088,9 @@ function detectInstitutionalSubtopic(q: string): InstitutionalSubtopic {
 }
 
 export function parseStructuredIntent(rawQuery: string): ParsedIntent {
-  const q = normalizeTypos(rawQuery.toLowerCase().replace(/\s+/g, " ").trim());
-  const wantsPdf = /\b(pdf|download|official\s+document|file|link)\b/.test(q);
+  const nluNorm = normalizeStudentQuery(rawQuery);
+  const q = nluNorm.normalized.toLowerCase().replace(/\s+/g, " ").trim();
+  const wantsPdf = /\b(pdf|pdfs|download|official\s+document|file|link|links|url|urls)\b/.test(q);
   const unitFollowupMode = detectUnitFollowupMode(q);
   const switchesSubject =
     /\b(switch\s+to|change\s+to|move\s+to|actually\s+(?:i\s+)?meant|i\s+meant|correction\s*:|instead\s+(?:show|give|find|fetch)|now\s+(?:show|give|find|fetch)\s+(?:me\s+)?[a-z]{2,4}\s*-?\s*\d{3})\b/.test(
@@ -1175,6 +1173,11 @@ export function parseStructuredIntent(rawQuery: string): ParsedIntent {
     pronounRef: pronounInfo.pronounRef,
     singularReference: pronounInfo.singular,
     pluralReference: pronounInfo.plural,
+    nluConfidence: nluNorm.confidenceLevel,
+    nluScore: nluNorm.confidenceScore,
+    ...(nluNorm.edits.length > 0 ? { nluEdits: nluNorm.edits } : {}),
+    tenglishDetected: nluNorm.tenglishDetected,
+    normalizedQuery: nluNorm.normalized,
     ...(calculatorCue ? { calculatorCue } : {}),
     institutionalSubtopic,
     contextDomainHint: "institutional_info",
@@ -1237,7 +1240,8 @@ export function parseStructuredIntent(rawQuery: string): ParsedIntent {
       isDeptPdfCount ||
       /\b(catalogue|catalog|repository|coverage)\s+(?:stats|statistics|summary|count|size|status|breakdown)\b/.test(
         q,
-      ))
+      ) ||
+      /\b(?:pdf|pdfs|document|documents|doc|docs|file|files)\s+count\b/.test(q))
   ) {
     return { ...base, intent: "catalogue_stats", contextDomainHint: "stats" };
   }
@@ -1314,7 +1318,7 @@ export function parseStructuredIntent(rawQuery: string): ParsedIntent {
   // 4.5. Mini academic terminology questions (short, direct answers — before comparison so "difference between lecture and tutorial" matches cleanly!)
   const hasRegTokenEarly = /\br\s*[-_.]?\s*\d{2}\b/.test(q);
   const isMiniLtpTuple =
-    /\b(?:what\s+does|what\s+is|meaning\s+of|explain)\s+\d{1,2}\s*[/-]\s*\d{1,2}\s*[/-]\s*\d{1,2}(?:\s+mean)?\b/.test(
+    /\b(?:what'?s|what\s+does|what\s+is|meaning\s+of|explain)\s+\d{1,2}\s*[/-]\s*\d{1,2}\s*[/-]\s*\d{1,2}(?:\s+mean)?\b/.test(
       q,
     ) || /^\s*\d{1,2}\s*[/-]\s*\d{1,2}\s*[/-]\s*\d{1,2}\s*\??\s*$/.test(q);
   const isMiniAcademicTerm =
@@ -1345,9 +1349,17 @@ export function parseStructuredIntent(rawQuery: string): ParsedIntent {
     return { ...base, intent: "mini_academic_qa" };
   }
 
-  // 5. Course comparison
+  // 5. Course or Regulation comparison (distinguish "compare R24 and R20" from subject comparison)
   if (/\b(compare|comparison|difference\s+between|versus|\bvs\.?\b)\b/.test(q)) {
-    return { ...base, intent: "comparison", contextDomainHint: "subject" };
+    const regMatches = q.match(/\br\s*[-_.]?\s*\d{2}\b/gi) ?? [];
+    const isRegComparison =
+      !hasSubjectCodeToken &&
+      (regMatches.length >= 2 || /\b(?:these\s+two|two|both)\s+regulations?\b/.test(q));
+    return {
+      ...base,
+      intent: "comparison",
+      contextDomainHint: isRegComparison ? "regulation" : "subject",
+    };
   }
 
   // 6. Exam timetable queries (distinct from academic calendar and weekly "timetable periods"!)
@@ -1358,13 +1370,14 @@ export function parseStructuredIntent(rawQuery: string): ParsedIntent {
     return { ...base, intent: "exam_timetable_query", contextDomainHint: "exam_timetable" };
   }
 
-  // 7. Notice / circular / notification queries
+  // 7. Notice / circular / notification queries (guard "examination fee notification" & "2026 notifications")
   if (
     /\b(latest|recent|new)\s+(?:[a-z0-9.\s]{0,25})?(?:notices?|circulars?|notifications?|announcements?|news)\b/.test(
       q,
     ) ||
     /\b(notices?|circulars?|notifications?|announcements?)\b/.test(q) ||
-    /\bpublished\s+(?:in|during)\b/.test(q)
+    /\bpublished\s+(?:in|during)\b/.test(q) ||
+    /\bfee\s+(?:notification|last\s+date)\b/.test(q)
   ) {
     return { ...base, intent: "notice_query", contextDomainHint: "notices" };
   }

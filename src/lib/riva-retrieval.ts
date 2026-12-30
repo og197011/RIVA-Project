@@ -12,6 +12,7 @@
  *   - One department's subject for another department's subject
  */
 
+import { normalizeStudentQuery } from "./riva-nlu-normalize";
 import { sanitizeDocumentText, safeExternalUrl } from "./riva-security";
 
 export type RetrievalDoc = {
@@ -266,7 +267,7 @@ export type RequestedDocType =
 
 export function detectDocType(text: string): RequestedDocType {
   const q = String(text ?? "").toLowerCase();
-  if (/\b(question\s*bank|model\s*question|model\s*paper|question\s*paper|previous\s*paper|old\s*paper|imp\s*questions?)\b/.test(q)) {
+  if (/\b(question\s*bank|model\s*questions?|model\s*papers?|question\s*papers?|previous\s*papers?|old\s*papers?|imp\s*questions?)\b/.test(q)) {
     return "question_bank";
   }
   if (/\b(lab|labs|laboratory|practical|practicals|experiments?)\b/.test(q)) {
@@ -421,7 +422,61 @@ export function filterNotices(
   },
 ): NoticeItem[] {
   const qNorm = (opts.q ?? "").toLowerCase().trim();
-  const qTerms = qNorm.split(/\s+/).filter((w) => w.length > 1);
+  const rawTerms = qNorm
+    .split(/\s+/)
+    .filter(
+      (w) =>
+        w.length >= 2 &&
+        ![
+          "the",
+          "and",
+          "for",
+          "all",
+          "show",
+          "give",
+          "get",
+          "find",
+          "list",
+          "latest",
+          "recent",
+          "new",
+          "official",
+          "links",
+          "link",
+          "pdf",
+          "pdfs",
+          "only",
+          "notices",
+          "notice",
+          "notifications",
+          "notification",
+          "circulars",
+          "circular",
+          "announcements",
+          "announcement",
+          "published",
+          "during",
+          "from",
+          "in",
+          "of",
+          "to",
+          "me",
+          "are",
+          "last",
+          "date",
+        ].includes(w),
+    );
+  const semNumMap: Record<string, string[]> = {
+    "1": ["sem-i", "i-sem", "1st", "first semester", "i/iv"],
+    "2": ["sem-ii", "ii-sem", "2nd", "second semester"],
+    "3": ["sem-iii", "iii-sem", "3rd", "third semester", "ii/iv"],
+    "4": ["sem-iv", "iv-sem", "4th", "fourth semester"],
+    "5": ["sem-v", "v-sem", "5th", "fifth semester", "iii/iv"],
+    "6": ["sem-vi", "vi-sem", "6th", "sixth semester"],
+    "7": ["sem-vii", "vii-sem", "7th", "seventh semester", "iv/iv"],
+    "8": ["sem-viii", "viii-sem", "8th", "eighth semester"],
+  };
+  const qTerms = rawTerms.filter((t) => !/^(?:20\d{2}|r\d{2})$/i.test(t));
   const deptNorm = (opts.dept ?? "").toUpperCase().trim();
   const regNorm = normalizeRegulation(opts.reg ?? "");
   const catNorm = (opts.cat ?? "").toLowerCase().trim();
@@ -445,10 +500,46 @@ export function filterNotices(
     }
     if (qTerms.length > 0) {
       const hay = `${n.title} ${n.department} ${n.regulation} ${n.category} ${n.publication_date}`.toLowerCase();
-      if (!qTerms.every((t) => hay.includes(t))) return false;
+      for (const t of qTerms) {
+        if (t === "fee" || t === "fees") {
+          if (!/\b(fee|fees|revaluat)/i.test(hay)) return false;
+        } else if (t === "exam" || t === "examination" || t === "exams") {
+          if (
+            n.category !== "examination" &&
+            !/\b(exam|examination|revaluat|supple|regular|mid|time\s*table)\b/i.test(hay)
+          ) {
+            return false;
+          }
+        } else if (semNumMap[t]) {
+          const hitSem =
+            semNumMap[t]!.some((pat) => hay.includes(pat)) ||
+            new RegExp(`\\bsem[-\\s]*[ivx, ]*\\b${t}\\b`, "i").test(hay);
+          if (!hitSem) return false;
+        } else if (!hay.includes(t)) {
+          return false;
+        }
+      }
     }
     return true;
   });
+
+  // Deduplicate identical URLs (prefer descriptive title over generic "View Notice")
+  const seenUrl = new Map<string, NoticeItem>();
+  const finalList: NoticeItem[] = [];
+  for (const item of filtered) {
+    const u = (item.url || "").trim();
+    if (u && seenUrl.has(u)) {
+      const prev = seenUrl.get(u)!;
+      if (/^view notice$/i.test(prev.title.trim()) && !/^view notice$/i.test(item.title.trim())) {
+        const idx = finalList.indexOf(prev);
+        if (idx >= 0) finalList[idx] = item;
+        seenUrl.set(u, item);
+      }
+      continue;
+    }
+    if (u) seenUrl.set(u, item);
+    finalList.push(item);
+  }
 
   const parseSortDate = (s: string): number => {
     if (!s) return 0;
@@ -464,7 +555,7 @@ export function filterNotices(
     return 0;
   };
 
-  filtered.sort((a, b) => {
+  finalList.sort((a, b) => {
     const da = parseSortDate(a.publication_date);
     const db = parseSortDate(b.publication_date);
     if (opts.sort === "oldest") {
@@ -477,7 +568,7 @@ export function filterNotices(
     return b.collection_date.localeCompare(a.collection_date);
   });
 
-  return filtered;
+  return finalList;
 }
 
 function scoreExcerpt(text: string, queryTerms: string[]): number {
@@ -582,7 +673,7 @@ export function runStrictAcademicRetrieval(
   retrievalDocs: RetrievalDoc[],
   notices: NoticeItem[],
 ): StrictRetrievalResult {
-  const resolvedQuery = resolveMultiTurnQuery(rawQuery, history);
+  const resolvedQuery = normalizeStudentQuery(resolveMultiTurnQuery(rawQuery, history)).normalized;
   const ql = resolvedQuery.toLowerCase();
   const reg = normalizeRegulation(resolvedQuery);
   const codes = extractSubjectCodes(resolvedQuery);
@@ -662,7 +753,10 @@ export function runStrictAcademicRetrieval(
   // ---------- 2. Notice & circular queries ----------
   if (isNoticeQuery(resolvedQuery) && codes.length === 0) {
     let catFilter = "";
-    if (/\bexam(?:ination)?\b/.test(ql)) catFilter = "examination";
+    const hasFeeTerms = /\b(fee|fees|revaluat)/i.test(ql);
+    if (hasFeeTerms) {
+      catFilter = ""; // Fee notifications live in `notices`, not only `examination`
+    } else if (/\bexam(?:ination)?\b/.test(ql)) catFilter = "examination";
     else if (/\badmission\b/.test(ql)) catFilter = "admissions";
     else if (/\bacademic\s+calendar|calendar\b/.test(ql)) catFilter = "academic_calendars";
     else if (/\bplacement\b/.test(ql)) catFilter = "placements";
@@ -677,8 +771,22 @@ export function runStrictAcademicRetrieval(
     }
     const yrM = resolvedQuery.match(/\b(202[0-9])\b/);
     const yearFilter = yrM?.[1] ?? "";
+    const keywordTokens: string[] = [];
+    if (hasFeeTerms) keywordTokens.push("fee");
+    if (/\brevaluat/i.test(ql)) keywordTokens.push("revaluation");
+    if (/\bsuppl(?:y|e|ementary)?\b/i.test(ql)) keywordTokens.push("suppl");
+    if (/\bregular\b/i.test(ql)) keywordTokens.push("regular");
+    if (/\brevised\b/i.test(ql)) keywordTokens.push("revised");
+    if (/\bbus\b|\btransport\b/i.test(ql)) keywordTokens.push("bus");
+    if (/\bscholarship\b/i.test(ql)) keywordTokens.push("scholarship");
+    if (/\bholiday\b/i.test(ql)) keywordTokens.push("holiday");
+    const semNumM =
+      ql.match(/\b(?:sem|semester)[\s\-–]*([1-8])\b/) ??
+      ql.match(/\b([1-8])(?:st|nd|rd|th)?\s*(?:sem|semester)\b/);
+    if (semNumM?.[1]) keywordTokens.push(semNumM[1]);
 
     const matchedNotices = filterNotices(notices, {
+      q: keywordTokens.join(" "),
       dept: branch || "",
       reg,
       cat: catFilter,

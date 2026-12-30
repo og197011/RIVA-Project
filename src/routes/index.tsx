@@ -154,24 +154,35 @@ const QUICK_ACTIONS = [
 ];
 
 const VERIFIED_STUDENT_SHORTCUTS = [
+  { label: "Syllabus", kind: "tab" as const, target: "syllabus" as TabId },
   {
-    label: "SGPA / CGPA / Attendance Calculators",
-    kind: "tab" as const,
-    target: "regulations" as TabId,
-  },
-  { label: "2026-27 Academic Calendar", kind: "ask" as const, prompt: "Academic Calendar 2026-27" },
-  {
-    label: "Latest Exam Timetables",
+    label: "Semester Subjects",
     kind: "ask" as const,
-    prompt: "Latest examination timetables",
+    prompt: "R24 CSE 4th sem subjects",
   },
-  { label: "Fee Structure & Portals", kind: "tab" as const, target: "portal" as TabId },
   {
-    label: "Autonomous Results Portal",
+    label: "Results",
     kind: "url" as const,
     url: "https://rvrjcce.ac.in/examcell/results/",
   },
-  { label: "Ask RIVA", kind: "tab" as const, target: "assistant" as TabId },
+  {
+    label: "Timetables",
+    kind: "ask" as const,
+    prompt: "Latest examination timetables",
+  },
+  {
+    label: "Academic Calendar",
+    kind: "ask" as const,
+    prompt: "Academic Calendar 2026-27",
+  },
+  {
+    label: "Exam Notifications",
+    kind: "ask" as const,
+    prompt: "Latest examination notifications 2026",
+  },
+  { label: "Regulations", kind: "tab" as const, target: "regulations" as TabId },
+  { label: "Official Documents", kind: "tab" as const, target: "library" as TabId },
+  { label: "Notices", kind: "tab" as const, target: "notices" as TabId },
 ];
 
 function parseHashRoute(): TabId {

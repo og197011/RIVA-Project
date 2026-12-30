@@ -12,13 +12,21 @@ import {
 type Props = {
   answerId: string;
   question: string;
+  responseText?: string | undefined;
   source?: StoredSourceMeta | undefined;
   onClose: () => void;
   onSaved: (items: FeedbackReport[], report: FeedbackReport) => void;
 };
 
-export function FeedbackDialog({ answerId, question, source, onClose, onSaved }: Props) {
-  const [category, setCategory] = useState<FeedbackCategory>("Incorrect answer");
+export function FeedbackDialog({
+  answerId,
+  question,
+  responseText,
+  source,
+  onClose,
+  onSaved,
+}: Props) {
+  const [category, setCategory] = useState<FeedbackCategory>("Incorrect information");
   const [note, setNote] = useState("");
   const [submitted, setSubmitted] = useState<FeedbackReport | null>(null);
   const [copied, setCopied] = useState(false);
@@ -28,6 +36,7 @@ export function FeedbackDialog({ answerId, question, source, onClose, onSaved }:
     const { items, report } = addFeedbackReport({
       answerId,
       question,
+      responseText,
       category,
       note,
       source,

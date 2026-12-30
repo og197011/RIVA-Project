@@ -100,6 +100,16 @@ export type AssistantProvenance = {
   sourcePage?: string | undefined;
   publicationDate?: string | undefined;
   academicYear?: string | undefined;
+  lastVerifiedDate?: string | undefined;
+  documentVersion?: string | undefined;
+};
+
+export type AssistantFreshness = {
+  kbVersion?: string | undefined;
+  datasetVerifiedDate?: string | undefined;
+  publicationDate?: string | undefined;
+  academicYear?: string | undefined;
+  regulation?: string | undefined;
 };
 
 export type AssistantConflict = {
@@ -138,6 +148,8 @@ export type ChatMessage = {
   provenance?: AssistantProvenance[] | undefined;
   conflicts?: AssistantConflict[] | undefined;
   followUpSuggestions?: string[] | undefined;
+  suppressLinks?: boolean | undefined;
+  freshness?: AssistantFreshness | undefined;
   error?: boolean | undefined;
 };
 
@@ -580,6 +592,10 @@ export function RivaAssistant({
                   (s): s is string => typeof s === "string" && s.trim().length > 0,
                 ),
               }
+            : {}),
+          ...(data["suppressLinks"] === true ? { suppressLinks: true } : {}),
+          ...(data["freshness"] && typeof data["freshness"] === "object"
+            ? { freshness: data["freshness"] as AssistantFreshness }
             : {}),
         };
         setMessages((prev) => [...prev, botMsg]);
@@ -1035,6 +1051,7 @@ export function RivaAssistant({
             const isPdfBookmarked =
               Boolean(verifiedPdfUrl) && bookmarkedPdfs.some((bp) => bp.pdfUrl === verifiedPdfUrl);
             const isMetaOnlyNoDocLink =
+              Boolean(m.suppressLinks) ||
               m.reason === "subject_credits_matched" ||
               m.reason === "subject_periods_matched" ||
               m.reason === "subject_credits_and_periods_matched" ||
@@ -1278,6 +1295,26 @@ export function RivaAssistant({
                             ? "Verified Official"
                             : "Unverified"}
                         </span>
+                        {m.freshness?.publicationDate && (
+                          <span className="rounded bg-blue-50 px-1.5 py-0.5 text-blue-900">
+                            Published: {m.freshness.publicationDate}
+                          </span>
+                        )}
+                        {m.freshness?.academicYear && (
+                          <span className="rounded bg-indigo-50 px-1.5 py-0.5 text-indigo-900">
+                            AY {m.freshness.academicYear}
+                          </span>
+                        )}
+                        {m.freshness?.datasetVerifiedDate && (
+                          <span className="rounded bg-slate-100 px-1.5 py-0.5 text-slate-600">
+                            Dataset verified: {m.freshness.datasetVerifiedDate}
+                          </span>
+                        )}
+                        {m.freshness?.kbVersion && (
+                          <span className="rounded bg-slate-100 px-1.5 py-0.5 text-slate-600">
+                            {m.freshness.kbVersion}
+                          </span>
+                        )}
                       </div>
                     )}
 
@@ -1493,6 +1530,7 @@ export function RivaAssistant({
         <FeedbackDialog
           answerId={reportTarget.id}
           question={reportTarget.questionText ?? ""}
+          responseText={reportTarget.text}
           source={
             reportTarget.source
               ? {

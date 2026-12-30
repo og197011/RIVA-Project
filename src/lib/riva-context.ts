@@ -1318,16 +1318,17 @@ export function resolveTurnContext(
     };
   }
 
-  const rawRegs = extractAllRegulations(question);
-  const rawCodes = extractSubjectCodes(question);
-  const { finalRegs, finalCodes } = filterNegatedTokens(question, rawRegs, rawCodes);
+  const normQ = nlu.normalizedQuery ?? question;
+  const rawRegs = extractAllRegulations(normQ);
+  const rawCodes = extractSubjectCodes(normQ);
+  const { finalRegs, finalCodes } = filterNegatedTokens(normQ, rawRegs, rawCodes);
   const corrections = nlu.corrections ?? [];
 
   let reg = finalRegs.length === 1 && finalRegs[0] ? finalRegs[0] : "";
   let codes = finalCodes;
-  const branchInfo = detectBranchForContext(question);
+  const branchInfo = detectBranchForContext(normQ);
   let dept = branchInfo.branch;
-  let prog = detectProgrammeForContext(question);
+  let prog = detectProgrammeForContext(normQ);
   let semNum = nlu.semesterNumber ?? nlu.contextualSemOrdinal;
 
   // Apply explicit CorrectionCues when single tokens weren't already picked up
@@ -2021,13 +2022,17 @@ export function resolveTurnContext(
     }
   }
 
-  // 11. Semester catalogue follow-ups ("Only labs?", "With credits?", "What about 5th sem?", "Instead ECE", "What about R20?")
+  // 11. Semester catalogue follow-ups ("Only labs?", "With credits?", "What about 5th sem?", "Instead ECE", "What about R20?", "Only the subject names", "Which PDFs are available?", "credits also")
   const asksSemRefinementWords =
-    /\b(?:with|without|include|exclude|excluding|hide|omit|skip|no|show|add|also)\s+(?:the\s+)?(?:(?:l\s*[/-]\s*t\s*[/-]\s*p|ltp|periods?)\s+(?:and|&)\s+)?(?:credits?|periods?|l\s*[/-]\s*t\s*[/-]\s*p|ltp)\b/i.test(
-      question,
+    /\b(?:with|without|include|exclude|excluding|hide|omit|skip|no|show|add|also)\s+(?:the\s+)?(?:(?:l\s*[/-]\s*t\s*[/-]\s*p|ltp|periods?)\s+(?:and|&)\s+)?(?:credits?|periods?|l\s*[/-]\s*t\s*[/-]\s*p|ltp|subject\s+names?|names?|titles?)\b/i.test(
+      normQ,
+    ) ||
+    /\b(?:credits?|periods?|l\s*[/-]\s*t\s*[/-]\s*p|ltp)\s+(?:also|too|please)\b/i.test(normQ) ||
+    /\b(?:only\s+(?:the\s+)?(?:subject\s+)?(?:names?|titles?)|(?:subject\s+)?(?:names?|titles?)\s+only|just\s+(?:the\s+)?(?:subject\s+)?(?:names?|titles?)|only\s+(?:the\s+)?(?:official\s+)?(?:pdf\s+)?links?|links?\s+only)\b/i.test(
+      normQ,
     ) ||
     /^\s*(?:credits?|periods?|l\s*[/-]\s*t\s*[/-]\s*p|ltp|(?:with|without|no|exclude)\s+credits?|(?:with|without|no|exclude)\s+(?:periods?|l\s*[/-]\s*t\s*[/-]\s*p|ltp)|periods?\s+(?:and|&)\s+credits?|credits?\s+(?:and|&)\s+periods?|all|both|labs?|only\s+labs?|theory|only\s+theory)\s*[.?!]*$/i.test(
-      question,
+      normQ,
     );
   const isShortBranchOrRegSwitch =
     wordCount <= 6 &&

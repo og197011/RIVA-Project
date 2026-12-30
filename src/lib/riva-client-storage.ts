@@ -9,13 +9,16 @@
  *     because no remote feedback database backend is configured.
  */
 
+export const APP_VERSION = "Final Repair.6 (4.6.0)";
+
 export const FEEDBACK_CATEGORIES = [
-  "Incorrect answer",
+  "Incorrect information",
   "Incomplete answer",
-  "Wrong regulation",
   "Wrong document",
-  "Missing information",
-  "Broken download link",
+  "Irrelevant links",
+  "Formatting problem",
+  "Context misunderstanding",
+  "Missing official information",
   "Other",
 ] as const;
 
@@ -72,9 +75,11 @@ export type FeedbackReport = {
   id: string;
   answerId: string;
   question: string;
+  responseSnapshot?: string | undefined;
   category: FeedbackCategory;
   note?: string | undefined;
   timestamp: string;
+  appVersion?: string | undefined;
   persistenceMode: "local_only";
   sourceMeta?:
     | {
@@ -260,18 +265,22 @@ export function loadFeedbackReports(): FeedbackReport[] {
 export function addFeedbackReport(input: {
   answerId: string;
   question: string;
+  responseText?: string | undefined;
   category: FeedbackCategory;
   note?: string | undefined;
   source?: StoredSourceMeta | undefined;
 }): { items: FeedbackReport[]; report: FeedbackReport } {
   const cleanNote = input.note?.trim().slice(0, 500);
+  const cleanResponse = input.responseText?.trim().slice(0, 2000);
   const report: FeedbackReport = {
     id: `fb-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
     answerId: input.answerId,
     question: input.question.slice(0, 600),
+    ...(cleanResponse ? { responseSnapshot: cleanResponse } : {}),
     category: input.category,
     ...(cleanNote ? { note: cleanNote } : {}),
     timestamp: new Date().toISOString(),
+    appVersion: APP_VERSION,
     persistenceMode: "local_only",
     ...(input.source
       ? {
@@ -304,12 +313,19 @@ export function clearFeedbackReports(): FeedbackReport[] {
 }
 
 export function exportFeedbackReportsJson(reports: FeedbackReport[]): string {
+  const byCategory: Record<string, number> = {};
+  for (const r of reports) {
+    byCategory[r.category] = (byCategory[r.category] ?? 0) + 1;
+  }
   return JSON.stringify(
     {
-      schemaVersion: "1.0.0",
+      schemaVersion: "2.0.0",
       application: "RIVA — RVRJC Intelligent Virtual Assistant",
+      appVersion: APP_VERSION,
       persistenceMode: "local_only",
       exportedAt: new Date().toISOString(),
+      totalReports: reports.length,
+      byCategory,
       reports,
     },
     null,

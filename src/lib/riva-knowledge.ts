@@ -69,6 +69,8 @@ export type SourceProvenance = {
   sourcePage?: string | undefined;
   publicationDate?: string | undefined;
   academicYear?: string | undefined;
+  lastVerifiedDate?: string | undefined;
+  documentVersion?: string | undefined;
 };
 
 export type SourceConflictKind =

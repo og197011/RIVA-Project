@@ -10,6 +10,7 @@ import type {
   SemesterCourseEntry,
   StructuredSyllabus,
 } from "./riva-data";
+import { REGULATION_SPECS, type CalcRegulationId } from "./riva-calculators";
 import { normalizeTypos, type OutputConstraints, type ParsedIntent } from "./riva-intent-v4";
 import {
   detectSourceConflicts,
@@ -433,7 +434,49 @@ export function answerCatalogueStats(
   };
 }
 
-export function answerNavigationHelp(target: NonNullable<ParsedIntent["navigationTarget"]>) {
+export function answerNavigationHelp(
+  target: NonNullable<ParsedIntent["navigationTarget"]>,
+  rawQuery = "",
+) {
+  const ql = normalizeTypos(rawQuery.toLowerCase());
+  if (target === "results_portal") {
+    const specificSemM =
+      ql.match(/\b(?:sem|semester)[\s\-–]*([1-8])\b/) ??
+      ql.match(/\b([1-8])(?:st|nd|rd|th)?\s*(?:sem|semester)\b/) ??
+      ql.match(/\b([1-4])\s*[-/]\s*([12])\b/);
+    const specificRegM = ql.match(/\b(r\s*[-_.]?\s*\d{2})\b/i);
+    const wantsRegNo = /\b(reg(?:ister)?\s*(?:no|number)|roll\s*(?:no|number))\b/.test(ql);
+    if (specificSemM || specificRegM || wantsRegNo) {
+      const semDesc = specificSemM?.[2]
+        ? `${specificSemM[1]}-${specificSemM[2]}`
+        : specificSemM?.[1]
+          ? `Semester ${specificSemM[1]}`
+          : "";
+      const regDesc = specificRegM?.[1]
+        ? specificRegM[1].toUpperCase().replace(/[^A-Z0-9]/g, "")
+        : "";
+      const scope = [regDesc, semDesc].filter(Boolean).join(" ") || "your requested batch";
+      const targetUrl = wantsRegNo
+        ? "https://rvrjcce.ac.in/examcell/results/regnoresultsR.php"
+        : "https://rvrjcce.ac.in/examcell/results/";
+      const label = wantsRegNo
+        ? "Official Register-Number Results Lookup"
+        : "Official Batch-Wise Autonomous Results Portal";
+      return {
+        status: "ready" as const,
+        answer:
+          `Individual ${scope} result PDF/batch links are not individually indexed in RIVA's static repository because the Examination Cell hosts them dynamically.\n\n` +
+          `Most relevant official link:\n• ${label}: ${targetUrl}`,
+        answerFound: true,
+        documentMatched: true,
+        sourceLabel: label,
+        sourceUrl: targetUrl,
+        reason: "results_portal_specific_scope",
+        confidence: 0.9,
+      };
+    }
+  }
+
   const map: Record<
     NonNullable<ParsedIntent["navigationTarget"]>,
     { answer: string; label: string; url: string }
@@ -519,6 +562,135 @@ export function answerNavigationHelp(target: NonNullable<ParsedIntent["navigatio
     sourceLabel: hit.label,
     sourceUrl: hit.url,
     reason: `navigation_${target}`,
+    confidence: 0.96,
+  };
+}
+
+export function answerAllRegulations(
+  booklets: RegulationBooklet[],
+  opts: { excludeDiscontinued?: boolean } = {},
+) {
+  const uniqueRegs = new Map<string, { reg: string; progs: string[]; count: number }>();
+  for (const b of booklets) {
+    const entry = uniqueRegs.get(b.reg) ?? { reg: b.reg, progs: [], count: 0 };
+    if (!entry.progs.includes(b.prog)) entry.progs.push(b.prog);
+    entry.count++;
+    uniqueRegs.set(b.reg, entry);
+  }
+  const sorted = Array.from(uniqueRegs.values()).sort((a, b) => {
+    const na = Number(a.reg.slice(1));
+    const nb = Number(b.reg.slice(1));
+    return nb - na;
+  });
+  const lines = [
+    `Official Academic Regulations Indexed in RIVA (${sorted.length} regulations, ${booklets.length} booklets):`,
+    "",
+    "| Regulation | Programmes | Booklets |",
+    "|---|---|---|",
+    ...sorted.map((r) => `| ${r.reg} | ${r.progs.sort().join(", ")} | ${r.count} |`),
+  ];
+  if (opts.excludeDiscontinued) {
+    lines.push(
+      "",
+      'Note: RIVA\'s official regulation metadata does not include a formal "discontinued" status flag, so no regulation has been omitted by guesswork. Recent regulations in active 2026-27 academic calendars are R26, R25 PG, R24, R21 PG, and R20; older archived booklets are R18, R17 PG, R16, and R12.',
+    );
+  }
+  return {
+    status: "ready" as const,
+    answer: lines.join("\n"),
+    answerFound: true,
+    documentMatched: true,
+    sourceLabel: "Official Academic Regulations",
+    sourceUrl: "https://rvrjcce.ac.in/xacademicregulations.php",
+    reason: opts.excludeDiscontinued
+      ? "all_regulations_discontinued_unflagged"
+      : "all_regulations_listed",
+    confidence: 0.96,
+  };
+}
+
+function mapRegProgToCalcId(reg: string, prog: string): CalcRegulationId | null {
+  const r = reg.toUpperCase();
+  const p = prog.toUpperCase();
+  if (r === "R26") return "R26_BTECH";
+  if (r === "R24") return p === "BBA" ? "R24_BBA" : "R24_BTECH";
+  if (r === "R20") return p === "MCA" ? "R20_MCA" : "R20_BTECH";
+  if (r === "R18") return "R18_BTECH";
+  if (r === "R16") return "R16_BTECH";
+  if (r === "R12") return "R12_BTECH";
+  if (r === "R25") return "R25_PG";
+  if (r === "R21") return "R21_PG";
+  if (r === "R17") return "R17_PG";
+  return null;
+}
+
+export function answerRegulationComparison(regA: string, regB: string, prog = "BTECH") {
+  const idA = mapRegProgToCalcId(regA, prog);
+  const idB = mapRegProgToCalcId(regB, prog);
+  if (!idA || !idB) {
+    return {
+      status: "no_matching_document" as const,
+      answer: `Official comparison data is unavailable for ${[regA, regB].filter((r) => !mapRegProgToCalcId(r, prog)).join(" and ")}. Supported regulations: R26, R25 PG, R24, R21 PG, R20, R18, R17 PG, R16, R12.`,
+      answerFound: false,
+      documentMatched: false,
+      sourceLabel: "Official Academic Regulations",
+      sourceUrl: "https://rvrjcce.ac.in/xacademicregulations.php",
+      reason: "regulation_comparison_unavailable",
+      confidence: 0,
+    };
+  }
+  const a = REGULATION_SPECS[idA];
+  const b = REGULATION_SPECS[idB];
+  const fmtCgpa = (k: string) =>
+    k === "times_9_25"
+      ? "9.25 x CGPA"
+      : k === "unsupported_r12"
+        ? "Not published in booklet"
+        : "(CGPA - 0.50) x 10";
+  const rows: Array<[string, string, string]> = [
+    ["CIE / SEE Split", `${a.cieMax} / ${a.seeMax}`, `${b.cieMax} / ${b.seeMax}`],
+    [
+      "Min SEE Pass (Theory / Lab)",
+      `${a.theorySeePassPct}% / ${a.practicalSeePassPct}%`,
+      `${b.theorySeePassPct}% / ${b.practicalSeePassPct}%`,
+    ],
+    ["Min Total Pass Marks", `${a.totalPassPct}%`, `${b.totalPassPct}%`],
+    [
+      "Min Aggregate Attendance",
+      `${a.aggregateAttendanceMinPct}%`,
+      `${b.aggregateAttendanceMinPct}%`,
+    ],
+    ["Condonation Floor", `${a.condonationFloorPct}%`, `${b.condonationFloorPct}%`],
+    ["CGPA to Percentage Formula", fmtCgpa(a.cgpaConversionKind), fmtCgpa(b.cgpaConversionKind)],
+    ["Regular Credits Required", `${a.regularCredits}`, `${b.regularCredits}`],
+    [
+      "Lateral Entry Credits",
+      a.lateralCredits ? `${a.lateralCredits}` : "N/A",
+      b.lateralCredits ? `${b.lateralCredits}` : "N/A",
+    ],
+    [
+      "Honors / Minor Extra Credits",
+      a.honorsMinorExtraCredits ? `+${a.honorsMinorExtraCredits}` : "Not applicable",
+      b.honorsMinorExtraCredits ? `+${b.honorsMinorExtraCredits}` : "Not applicable",
+    ],
+  ];
+  const lines = [
+    `Regulation Comparison: ${a.label} vs ${b.label}`,
+    "",
+    `| Feature | ${a.label} | ${b.label} |`,
+    "|---|---|---|",
+    ...rows.map(([feat, va, vb]) => `| ${feat} | ${va} | ${vb} |`),
+    "",
+    `Sources: ${a.citations.grading}; ${b.citations.grading}.`,
+  ];
+  return {
+    status: "comparison_ready" as const,
+    answer: lines.join("\n"),
+    answerFound: true,
+    documentMatched: true,
+    sourceLabel: "Official Academic Regulations",
+    sourceUrl: "https://rvrjcce.ac.in/xacademicregulations.php",
+    reason: "regulation_comparison_ready",
     confidence: 0.96,
   };
 }
@@ -654,36 +826,99 @@ export function answerExamTimetables(
   notices: NoticeItem[],
   calendars: AcademicCalendarRow[],
 ) {
+  const ql = normalizeTypos(query.toLowerCase());
   const todayInt = Number(new Date().toISOString().slice(0, 10).replace(/-/g, ""));
+  const asksTimetableSpecifically = /\btime[\s-]?tables?\b/.test(ql);
+  const asksSupply = /\b(suppl(?:y|e|ementary)?)\b/.test(ql);
+  const asksRegular = /\bregular\b/.test(ql);
+  const asksRevised = /\brevised\b/.test(ql);
+  const asksSessional = /\b(mid|midterm|sessional)\b/.test(ql);
+  const semM =
+    ql.match(/\b(?:sem|semester)[\s\-–]*([1-8])\b/) ??
+    ql.match(/\b([1-8])(?:st|nd|rd|th)?\s*(?:sem|semester)\b/);
+  const ysM = ql.match(/\b([1-4])\s*[-/]\s*([12])\b/);
+  const targetSem = semM?.[1]
+    ? Number(semM[1])
+    : ysM?.[1] && ysM[2]
+      ? (Number(ysM[1]) - 1) * 2 + Number(ysM[2])
+      : undefined;
+
+  const semMatchTokens: Record<number, string[]> = {
+    1: ["first semester", "i-sem", "sem-i", "i/iv", "1-1"],
+    2: ["second semester", "ii-sem", "sem-ii", "1-2"],
+    3: ["third semester", "iii-sem", "sem-iii", "ii/iv", "2-1"],
+    4: ["fourth semester", "iv-sem", "sem-iv", "2-2"],
+    5: ["fifth semester", "v-sem", "sem-v", "iii/iv", "3-1"],
+    6: ["sixth semester", "vi-sem", "sem-vi", "3-2"],
+    7: ["seventh semester", "vii-sem", "sem-vii", "iv/iv", "4-1"],
+    8: ["eighth semester", "viii-sem", "sem-viii", "4-2"],
+  };
+
   // STRICTLY only examination notices/timetables — NEVER mix academic_calendars!
   let examItems = notices.filter(
     (n) =>
-      n.category === "examination" && /time[\s-]?table|midterm|mid[\s-]*term|exam/i.test(n.title),
+      n.category === "examination" &&
+      (asksTimetableSpecifically
+        ? /time[\s-]?table/i.test(n.title)
+        : /time[\s-]?table|midterm|mid[\s-]*term|exam/i.test(n.title)),
   );
   if (reg) {
-    const rf = examItems.filter((n) => n.regulation.toUpperCase() === reg.toUpperCase());
-    if (rf.length > 0) examItems = rf;
+    examItems = examItems.filter((n) => n.regulation.toUpperCase() === reg.toUpperCase());
   }
   if (branch && branch !== "INSTITUTIONAL") {
-    const bf = examItems.filter(
-      (n) =>
-        n.department === "INSTITUTIONAL" || n.department.toUpperCase() === branch.toUpperCase(),
-    );
-    if (bf.length > 0) examItems = bf;
+    const exactDept = examItems.filter((n) => n.department.toUpperCase() === branch.toUpperCase());
+    if (exactDept.length > 0) {
+      examItems = exactDept;
+    } else {
+      // Do NOT dump unrelated departments (e.g., MBA/BBA/Chemical when student asked for CSE 2-1 timetable!)
+      examItems = examItems.filter((n) => n.department === "INSTITUTIONAL");
+    }
+  }
+  if (targetSem !== undefined) {
+    const toks = semMatchTokens[targetSem] ?? [];
+    examItems = examItems.filter((n) => {
+      const tl = n.title.toLowerCase();
+      return toks.some((t) => tl.includes(t));
+    });
+  }
+  if (asksSupply) examItems = examItems.filter((n) => /suppl/i.test(n.title));
+  if (asksRegular && !asksSupply) examItems = examItems.filter((n) => /regular/i.test(n.title));
+  if (asksRevised) examItems = examItems.filter((n) => /revised/i.test(n.title));
+  if (asksSessional) examItems = examItems.filter((n) => /sessional|mid/i.test(n.title));
+
+  // Deduplicate by URL & keep meaningful titles
+  const seenUrls = new Set<string>();
+  const deduped: NoticeItem[] = [];
+  for (const n of examItems) {
+    const key = (n.url || n.id).trim();
+    if (seenUrls.has(key)) continue;
+    seenUrls.add(key);
+    deduped.push(n);
   }
 
   // Separate current/recent (<= today) vs upcoming future-dated exam-end-dates!
-  const withDt = examItems.map((n) => ({ n, dt: parseDmyDate(n.publication_date) }));
+  const withDt = deduped.map((n) => ({ n, dt: parseDmyDate(n.publication_date) }));
   withDt.sort((a, b) => b.dt - a.dt);
 
   const upcoming = withDt.filter((x) => x.dt > todayInt);
   const current = withDt.filter((x) => x.dt > 0 && x.dt <= todayInt);
-  const pick = [...upcoming.slice(0, 4), ...current.slice(0, 4)].slice(0, 6);
+  const undated = withDt.filter((x) => x.dt === 0);
+  const pick = [...upcoming.slice(0, 4), ...current.slice(0, 4), ...undated.slice(0, 4)].slice(
+    0,
+    6,
+  );
 
   if (pick.length === 0) {
+    const scopeLabel = [
+      reg,
+      branch && branch !== "INSTITUTIONAL" ? branch : "",
+      targetSem ? `Semester ${targetSem}` : "",
+    ]
+      .filter(Boolean)
+      .join(" ");
     return {
       status: "no_matching_document" as const,
-      answer: `No official ${reg ? `${reg} ` : ""}examination timetable entries matched your request in the repository. Check the official Examination Time Tables page.`,
+      answer: `No exact official examination timetable${scopeLabel ? ` for ${scopeLabel}` : ""} is indexed in the RIVA repository. RIVA does not substitute unrelated department timetables.\n\nParent page: https://rvrjcce.ac.in/xexamtimetables.php`,
       answerFound: false,
       documentMatched: false,
       sourceLabel: "Official Examination Time Tables",
@@ -693,23 +928,31 @@ export function answerExamTimetables(
     };
   }
 
+  const scopeHeader = [
+    reg,
+    branch && branch !== "INSTITUTIONAL" ? branch : "",
+    targetSem ? `Semester ${targetSem}` : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
   const lines = [
-    `🗓️ Official Examination Time Tables${reg ? ` (${reg})` : ""} — separated from academic calendars:`,
+    `🗓️ Official Examination Time Tables${scopeHeader ? ` (${scopeHeader})` : ""}:`,
     "",
   ];
   for (const { n, dt } of pick) {
-    const flag = dt > todayInt ? " [Upcoming / Scheduled Exam End Date]" : " [Exam End Date]";
+    const flag = dt > todayInt ? " [Scheduled Exam End Date]" : dt > 0 ? " [Exam End Date]" : "";
+    const safeU = safeExternalUrl(n.url);
     lines.push(
-      `• ${n.title.slice(0, 140)}${n.publication_date ? ` (${n.publication_date}${flag})` : ""}`,
+      `• ${n.title.slice(0, 140)}${n.publication_date ? ` (${n.publication_date}${flag})` : ""}${safeU ? `\n  Link: ${safeU}` : ""}`,
     );
   }
   const latestCal = calendars.find(
     (c) => (!reg || c.regulation === reg) && c.academic_year === "2026-27",
   );
-  if (latestCal) {
+  if (latestCal && pick.some((x) => x.dt > 0)) {
     lines.push("");
     lines.push(
-      "Note: Dates printed on xexamtimetables.php are Examination End Dates (not publication dates). Academic calendars are listed separately under the Calendar/Syllabus tabs.",
+      "Note: Dates on xexamtimetables.php represent Examination End Dates, not publication dates.",
     );
   }
 
@@ -723,9 +966,9 @@ export function answerExamTimetables(
       title: x.dt > todayInt ? `${x.n.title} [Scheduled Exam End Date — future-dated]` : x.n.title,
     })),
     sourceLabel: "Official Examination Time Tables",
-    sourceUrl: "https://rvrjcce.ac.in/xexamtimetables.php",
+    sourceUrl: safeExternalUrl(pick[0]?.n.url) || "https://rvrjcce.ac.in/xexamtimetables.php",
     reason: "exam_timetables_separated",
-    confidence: 0.92,
+    confidence: 0.94,
   };
 }
 
@@ -883,6 +1126,7 @@ export function answerRegulationClause(
   const isRoundingQ = /\b(round|rounding|decimal|fraction)\b/.test(ql);
   const isRegWithdrawQ =
     /\b(course\s+registration|course\s+withdrawal|elective\s+registration|withdraw)\b/.test(ql);
+  const isPassReqQ = /\bpass(?:ing)?\s+(?:marks?|requirements?|criteria|conditions?)\b/.test(ql);
 
   // Rank verbatim clauses strictly from this exact regulation booklet (with rejoined 9.25 formulas)!
   const qTerms = expandRegQueryTerms(ql);
@@ -898,6 +1142,14 @@ export function answerRegulationClause(
       if (/\b(medical|condon|shortage)\b/.test(ql) && /condonation|medical|ill health|65%/.test(tl))
         s += 10;
       if (isAttendanceQ && /75%|eligible/.test(tl)) s += 8;
+      if (
+        isPassReqQ &&
+        /conditions?\s+for\s+pass|shall\s+be\s+declared\s+to\s+have\s+passed|minimum\s+pass/i.test(
+          tl,
+        )
+      )
+        s += 18;
+      if (isPassReqQ && /^10\.0$/.test(c.clause) && book.reg === "R12") s += 16;
       if (/\b(sgpa|cgpa|percentage|conversion)\b/.test(ql) && /sgpa|cgpa/.test(tl)) s += 8;
       if (/\b(promotion|promoted)\b/.test(ql) && /promotion|promoted/.test(tl)) s += 8;
       if (isDegreeTotalQ) {
@@ -1003,6 +1255,11 @@ export function answerRegulationClause(
       if (c51 && !picked.some((p) => p.clause === "5.1")) picked.unshift(c51);
       if (c121 && !picked.some((p) => p.clause === "12.1")) picked.splice(1, 0, c121);
     }
+    // Guarantee R12 Conditions for Pass clause (fixes P2 backlog Q778!)
+    if (isPassReqQ && book.reg === "R12" && book.prog === "BTECH") {
+      const c10 = book.clauses.find((c) => c.clause === "10.0");
+      if (c10 && !picked.some((p) => p.clause === "10.0")) picked.unshift(c10);
+    }
     pickedClauses = picked.slice(0, 3);
     if (asksWhichPage) {
       const pagesFound = Array.from(
@@ -1013,11 +1270,13 @@ export function answerRegulationClause(
         lines.push("");
       }
     }
+    const isDetailed = /\b(detailed|in\s+detail|detail|comprehensive|elaborate)\b/.test(ql);
+    const maxClauseChars = isDetailed ? 1400 : 700;
     lines.push("Verbatim rule from official regulation PDF:");
     for (const cl of pickedClauses) {
       const pgLabel = cl.pageRef ? ` (${cl.pageRef})` : "";
       lines.push(
-        `• Clause ${cl.clause}${pgLabel}: ${cl.text.slice(0, 700)}${cl.text.length > 700 ? "…" : ""}`,
+        `• Clause ${cl.clause}${pgLabel}: ${cl.text.slice(0, maxClauseChars)}${cl.text.length > maxClauseChars ? "…" : ""}`,
       );
     }
     if (isDegreeTotalQ && (book.reg === "R26" || book.reg === "R24") && book.prog === "BTECH") {
@@ -1838,7 +2097,9 @@ export function answerSemesterCatalogue(
   const wantsTotalLtp = Boolean(constraints?.requestedFields.includes("total_ltp"));
   const wantsTotalCredits = Boolean(constraints?.requestedFields.includes("total_credits"));
   const isShort = constraints?.verbosity === "short";
-  const showLtp = !exclLtp;
+  // Final Repair.6 Feature 1: "without credits" also hides unrequested L/T/P unless explicitly requested!
+  const hideUnrequestedLtp = exclCredits && !constraints?.requestedFields.includes("ltp");
+  const showLtp = !exclLtp && !hideUnrequestedLtp;
   const showCredits = !exclCredits;
 
   let scope = opts.scopeOverride ?? intent.semesterScope ?? "both";
@@ -3070,9 +3331,15 @@ export function answerPluralEntityFollowup(query: string, entities: KnowledgeRes
   }
 
   const ql = normalizeTypos(query.toLowerCase());
-  const wantsCredits = /\bcredits?\b/.test(ql);
-  const wantsPeriods = /\b(periods?|l\s*[/-]\s*t\s*[/-]\s*p|\bltp\b)\b/.test(ql);
+  const wantsCredits = /\bcredits?\b/.test(ql) && !/\bwithout\s+credits?\b/.test(ql);
+  const wantsPeriods =
+    /\b(periods?|l\s*[/-]\s*t\s*[/-]\s*p|\bltp\b)\b/.test(ql) &&
+    !/\bwithout\s+(?:periods?|l\s*[/-]\s*t\s*[/-]\s*p|\bltp\b)\b/.test(ql);
   const wantsPdfs = /\b(pdfs?|links?|urls?|downloads?)\b/.test(ql);
+  const wantsNamesOnly =
+    /\b(?:only\s+(?:the\s+)?(?:subject|course)?\s*(?:names?|titles?)|(?:subject|course)?\s*(?:names?|titles?)\s+only|just\s+(?:the\s+)?names?)\b/.test(
+      ql,
+    );
   const onlyLabs = /\b(labs?|laborator(?:y|ies)|practicals?)\b/.test(ql) && !/\btheory\b/.test(ql);
   const onlyTheory = /\btheory\b/.test(ql) && !/\b(labs?|practicals?)\b/.test(ql);
 
@@ -3131,7 +3398,9 @@ export function answerPluralEntityFollowup(query: string, entities: KnowledgeRes
 
   for (const e of target) {
     const label = e.code ? `${e.code} — ${e.title}` : e.title;
-    if (wantsCredits && wantsPeriods) {
+    if (wantsNamesOnly) {
+      lines.push(`• ${e.title}`);
+    } else if (wantsCredits && wantsPeriods) {
       const ltpVal = e.ltp || "Unavailable";
       const credVal = e.credits || "Unavailable";
       if (!e.ltp) missingLtpCount++;
