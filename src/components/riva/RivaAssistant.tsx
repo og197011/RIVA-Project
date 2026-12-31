@@ -303,7 +303,9 @@ function tablesToCsv(blocks: MessageBlock[]): string {
 }
 
 function renderInlineBold(text: string, keyPrefix: string) {
-  const parts = text.split(/(\*\*[^*]+\*\*|`[^`]+`)/g);
+  const parts = text.split(
+    /(\*\*[^*\n]+\*\*|`[^`\n]+`|(?<![\w*])\*[^\s*](?:[^*\n]*?[^\s*])?\*(?![\w*]))/g,
+  );
   return parts.map((part, idx) => {
     if (part.startsWith("**") && part.endsWith("**") && part.length > 4) {
       return (
@@ -320,6 +322,20 @@ function renderInlineBold(text: string, keyPrefix: string) {
         >
           {part.slice(1, -1)}
         </code>
+      );
+    }
+    if (
+      part.startsWith("*") &&
+      part.endsWith("*") &&
+      !part.startsWith("**") &&
+      part.length > 2 &&
+      part[1] !== " " &&
+      part[part.length - 2] !== " "
+    ) {
+      return (
+        <em key={`${keyPrefix}-i-${idx}`} className="italic">
+          {part.slice(1, -1)}
+        </em>
       );
     }
     return <span key={`${keyPrefix}-s-${idx}`}>{part}</span>;
@@ -371,6 +387,7 @@ function renderFormattedTextBlock(content: string, keyPrefix: string) {
   const hasRichStructure = lines.some(
     (l) =>
       /\*\*[^*]+\*\*/.test(l) ||
+      /(?<![\w*])\*[^\s*](?:[^*\n]*?[^\s*])?\*(?![\w*])/.test(l) ||
       /`[^`]+`/.test(l) ||
       /^#{1,4}\s+/.test(l.trim()) ||
       /^---+$/.test(l.trim()) ||
@@ -1318,7 +1335,7 @@ export function RivaAssistant({
                       ? "rounded-br-sm bg-[#0d2a5c] text-white"
                       : m.error
                         ? "rounded-bl-sm border border-red-200 bg-red-50 text-red-900"
-                        : m.status === "clarification_needed"
+                        : m.status === "clarification_needed" || m.status === "ai_unavailable"
                           ? "rounded-bl-sm border border-amber-200 bg-amber-50 text-slate-900"
                           : "rounded-bl-sm bg-slate-100 text-slate-900"
                   }`}
@@ -1327,6 +1344,12 @@ export function RivaAssistant({
                     <div className="mb-1 flex select-none items-center gap-1 text-[11px] font-bold text-amber-800">
                       <AlertTriangle className="h-3.5 w-3.5" />
                       Clarification needed (strict academic retrieval)
+                    </div>
+                  )}
+                  {m.status === "ai_unavailable" && (
+                    <div className="mb-1 flex select-none items-center gap-1 text-[11px] font-bold text-amber-800">
+                      <AlertTriangle className="h-3.5 w-3.5" />
+                      AI assistant temporarily unavailable
                     </div>
                   )}
 
@@ -1555,7 +1578,7 @@ export function RivaAssistant({
                         >
                           {m.aiMeta.queryClass === "MIXED"
                             ? "Official Record + AI Explanation"
-                            : "AI Educational Answer · Not Official RVRJC Record"}
+                            : "AI Assistant · Not Official RVRJC Record"}
                         </span>
                         {m.aiMeta.model && (
                           <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-slate-600">

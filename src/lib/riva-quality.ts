@@ -392,6 +392,15 @@ export function generateFollowUpSuggestions(
     return ["Give a simple example", "Explain step by step", "Summarize in 3 key points"];
   }
 
+  if (domain === "general_conversation") {
+    return [
+      "R24 CS221 syllabus",
+      "Explain recursion simply",
+      "Write a Python binary search",
+      "How to prepare for placements?",
+    ];
+  }
+
   if (intent === "catalogue_stats") {
     return [
       "PDFs grouped by regulation",

@@ -57,6 +57,7 @@ import {
   buildSignedEnvelope,
   commitTurnToState,
   createEmptyConversationState,
+  isInstitutionalDomain,
   nextUnitAfter,
   parseSemesterResultEntitiesFromAnswer,
   resolveTurnContext,
@@ -966,8 +967,8 @@ async function dispatchSingleTurn(
         status: "no_matching_document",
         query: question,
         answer:
-          "I can't check live or non-academic things like weather, live scores, stock prices, or showtimes.\n\n" +
-          "I can help with RVRJC official info (syllabi, regulations, calendars, notices, fees) or general learning, coding, math, and placement prep.",
+          "I can't check live or real-time information like weather, live scores, stock prices, or showtimes because I don't have live internet access.\n\n" +
+          "I can help with RVRJC official info (syllabi, regulations, calendars, notices, fees) or general learning, coding, math, science, and placement prep.",
         answerFound: false,
         documentMatched: false,
         mode: "rvrjc",
@@ -2905,14 +2906,50 @@ function dedupeConflicts(list: SourceConflict[]): SourceConflict[] {
   return out;
 }
 
+function logRoutingDecision(meta: {
+  route: QueryRouteClass;
+  reason: string;
+  usedContext: boolean;
+  institutionalRetrievalAttempted: boolean;
+  geminiInvoked: boolean;
+  officialSourcesFound: boolean;
+  clarificationRequired: boolean;
+  fallbackOccurred: boolean;
+  errorCode?: AiErrorCode | undefined;
+}): void {
+  if (
+    typeof process !== "undefined" &&
+    process.env &&
+    process.env["RIVA_AI_LOG"]?.toLowerCase() === "off"
+  ) {
+    return;
+  }
+  console.info(
+    JSON.stringify({
+      component: "riva_router",
+      route: meta.route,
+      reason: meta.reason,
+      usedContext: meta.usedContext,
+      institutionalRetrievalAttempted: meta.institutionalRetrievalAttempted,
+      geminiInvoked: meta.geminiInvoked,
+      officialSourcesFound: meta.officialSourcesFound,
+      clarificationRequired: meta.clarificationRequired,
+      fallbackOccurred: meta.fallbackOccurred,
+      ...(meta.errorCode && meta.errorCode !== "none" ? { errorCode: meta.errorCode } : {}),
+    }),
+  );
+}
+
 function buildGeneralAiHistory(history: TurnMsg[]): AiChatMessage[] {
   const cleaned: AiChatMessage[] = [];
-  for (const turn of history.slice(-8)) {
+  for (const turn of history.slice(-10)) {
     const txt = String(turn.text ?? "").trim();
     if (!txt) continue;
+    // Keep greeting, capability, and normal conversation replies so follow-ups
+    // (e.g. "And apart from that?") retain full context. Skip only reset/error boilerplate.
     if (
       turn.role === "assistant" &&
-      /^(?:Conversation context has been reset|Namaste! I'm RIVA|Happy to help!|Bye!|I couldn't reach the AI educational assistant|General AI educational answering is not currently enabled)/i.test(
+      /^(?:Conversation context has been reset|I couldn't reach the AI educational assistant|General AI educational answering is not currently enabled|The AI educational service is temporarily busy|The daily AI prototype quota has been reached|The AI response took too long|The configured AI model is currently unavailable|The AI service could not be authenticated|I couldn't generate an answer for that phrasing|That request is too long for the AI)/i.test(
         txt,
       )
     ) {
@@ -2964,6 +3001,17 @@ function inferGeneralFollowupStateIfStateless(
     const t = history[i];
     if (!t || t.role !== "user") continue;
     if (t.text.trim().toLowerCase() === question.trim().toLowerCase()) continue;
+    const prevFast = detectConversationalFastPath(t.text);
+    if (prevFast) {
+      return {
+        ...state,
+        activeContext: {
+          ...state.activeContext,
+          domain: "general_conversation",
+          ...(prevFast.intentClass === "CAPABILITY" ? { generalTopic: "RIVA capabilities" } : {}),
+        },
+      };
+    }
     const prevParsed = parseStructuredIntent(t.text);
     const prevRoute = classifyQueryRoute(t.text, prevParsed, createEmptyActiveContextLike(0));
     if (prevRoute.queryClass === "GENERAL") {
@@ -3221,7 +3269,7 @@ export const Route = createFileRoute("/api/public/ask")({
           });
         }
 
-        // 5. Conversational fast path (greetings, capabilities, thanks, goodbye, casual chat — 0 Gemini quota)
+        // 5. Conversational fast path (greetings, capabilities, thanks, goodbye, brief acks — 0 Gemini quota)
         const chit = smallTalk(question);
         if (chit) {
           const convSuggestions = [
@@ -3230,6 +3278,54 @@ export const Route = createFileRoute("/api/public/ask")({
             "Write a Java prime check program",
             "R24 B.Tech attendance rules",
           ];
+          // Preserve active institutional context for THANKS/GOODBYE and casual mid-syllabus acks,
+          // while recording CAPABILITY/GREETING into `general_conversation` so follow-ups like
+          // "And apart from that?" retain full conversational awareness.
+          const shouldRecordConvContext =
+            chit.intentClass === "CAPABILITY" ||
+            ((chit.intentClass === "GREETING" || chit.intentClass === "GENERAL_CONVERSATION") &&
+              !isInstitutionalDomain(recovered.state.activeContext.domain));
+          const chitState: ConversationState = shouldRecordConvContext
+            ? {
+                ...recovered.state,
+                turnCount: recovered.state.turnCount + 1,
+                activeContext: {
+                  ...createEmptyActiveContextLike(recovered.state.turnCount + 1),
+                  domain: "general_conversation",
+                  ...(chit.intentClass === "CAPABILITY"
+                    ? { generalTopic: "RIVA capabilities" }
+                    : recovered.state.activeContext.generalTopic
+                      ? { generalTopic: recovered.state.activeContext.generalTopic }
+                      : {}),
+                },
+                conversationHistory: [
+                  ...recovered.state.conversationHistory,
+                  {
+                    turn: recovered.state.turnCount + 1,
+                    role: "user" as const,
+                    domain: "general_conversation" as const,
+                  },
+                  {
+                    turn: recovered.state.turnCount + 1,
+                    role: "assistant" as const,
+                    domain: "general_conversation" as const,
+                  },
+                ].slice(-12),
+                lastResultEntities: [],
+                pendingClarification: null,
+              }
+            : recovered.state;
+
+          logRoutingDecision({
+            route: chit.intentClass,
+            reason: chit.reason,
+            usedContext: false,
+            institutionalRetrievalAttempted: false,
+            geminiInvoked: false,
+            officialSourcesFound: false,
+            clarificationRequired: false,
+            fallbackOccurred: false,
+          });
           const qRes = verifyResponseQuality({
             query: question,
             answer: chit.answer,
@@ -3237,7 +3333,7 @@ export const Route = createFileRoute("/api/public/ask")({
             documentMatched: false,
             status: "ready",
             reason: chit.reason,
-            activeContext: recovered.state.activeContext,
+            activeContext: chitState.activeContext,
           });
           return respond({
             schemaVersion: "4.1.0",
@@ -3250,9 +3346,9 @@ export const Route = createFileRoute("/api/public/ask")({
             mode: "general",
             reason: chit.reason,
             suppressLinks: true,
-            activeContext: recovered.state.activeContext,
+            activeContext: chitState.activeContext,
             ...(rl.sessionId
-              ? { contextEnvelope: buildSignedEnvelope(recovered.state, rl.sessionId) }
+              ? { contextEnvelope: buildSignedEnvelope(chitState, rl.sessionId) }
               : {}),
             qualityChecks: qRes.qualityChecks,
             followUpSuggestions:
@@ -3313,12 +3409,28 @@ export const Route = createFileRoute("/api/public/ask")({
           const generalReason = eduRes.ok
             ? "general_educational_ai_answered"
             : "general_educational_ai_unavailable";
-          const generalStatus = eduRes.ok ? "ready" : "no_matching_document";
+          // Never conflate a temporary Gemini/provider outage with a missing official RVRJC document!
+          const generalStatus = eduRes.ok ? "ready" : "ai_unavailable";
+          const nextGeneralDomain =
+            routeDecision.reason === "general_conversation_followup"
+              ? ("general_conversation" as const)
+              : ("general_educational" as const);
+          logRoutingDecision({
+            route: "GENERAL",
+            reason: routeDecision.reason,
+            usedContext: Boolean(routeDecision.usedContext) || aiHistory.length > 0,
+            institutionalRetrievalAttempted: false,
+            geminiInvoked: true,
+            officialSourcesFound: false,
+            clarificationRequired: false,
+            fallbackOccurred: !eduRes.ok,
+            errorCode: eduRes.errorCode,
+          });
           const generalResolution: TurnResolution = {
             ...resolution,
             effectiveContext: {
               ...createEmptyActiveContextLike(baseState.turnCount + 1),
-              domain: "general_educational",
+              domain: nextGeneralDomain,
               ...(routeDecision.generalTopicHint
                 ? { generalTopic: routeDecision.generalTopicHint }
                 : {}),
@@ -3327,7 +3439,7 @@ export const Route = createFileRoute("/api/public/ask")({
             resolvedProgramme: "",
             resolvedDepartment: "",
             resolvedCodes: [],
-            topicSwitched: baseState.activeContext.domain !== "general_educational",
+            topicSwitched: baseState.activeContext.domain !== nextGeneralDomain,
             preserveActiveContext: false,
             forceSemesterFollowup: false,
           };
@@ -3394,6 +3506,56 @@ export const Route = createFileRoute("/api/public/ask")({
             suppressLinks: true,
             nluMeta,
             aiMeta,
+          });
+        }
+
+        // 6c. Direct honest abstention for live/real-time queries (0 Gemini calls, no fallback drift)
+        if (routeDecision.isLiveDataUnsupported) {
+          const liveAns =
+            "I can't check live or real-time information like weather, live scores, stock prices, or showtimes because I don't have live internet access.\n\n" +
+            "I can help with RVRJC official info (syllabi, regulations, calendars, notices, fees) or general learning, coding, math, science, and placement prep.";
+          logRoutingDecision({
+            route: "INSTITUTIONAL",
+            reason: routeDecision.reason,
+            usedContext: false,
+            institutionalRetrievalAttempted: false,
+            geminiInvoked: false,
+            officialSourcesFound: false,
+            clarificationRequired: false,
+            fallbackOccurred: false,
+          });
+          const qRes = verifyResponseQuality({
+            query: question,
+            answer: liveAns,
+            answerFound: false,
+            documentMatched: false,
+            status: "no_matching_document",
+            reason: "out_of_domain_abstention",
+            activeContext: baseState.activeContext,
+          });
+          return respond({
+            schemaVersion: "4.1.0",
+            ok: true,
+            status: "no_matching_document",
+            query: question,
+            answer: liveAns,
+            answerFound: false,
+            documentMatched: false,
+            mode: "rvrjc",
+            reason: "out_of_domain_abstention",
+            confidence: 0,
+            activeContext: baseState.activeContext,
+            ...(rl.sessionId
+              ? { contextEnvelope: buildSignedEnvelope(baseState, rl.sessionId) }
+              : {}),
+            qualityChecks: qRes.qualityChecks,
+            followUpSuggestions: qRes.followUpSuggestions,
+            aiMeta: {
+              usedAi: false,
+              provider: "none",
+              queryClass: "INSTITUTIONAL",
+              fallbackReason: "live_data_out_of_domain_abstention",
+            },
           });
         }
 
@@ -3562,6 +3724,9 @@ export const Route = createFileRoute("/api/public/ask")({
             payload["status"] !== "clarification_needed" &&
             payload["status"] !== "no_matching_document";
 
+          const isUnpublishedFutureYear =
+            finalAnswer.startsWith("Note: Official ") && finalAnswer.includes("not yet published");
+
           if (!retrievalSucceeded) {
             aiMeta = {
               usedAi: false,
@@ -3569,6 +3734,14 @@ export const Route = createFileRoute("/api/public/ask")({
               queryClass: "MIXED",
               ...(aiCfg.model ? { model: aiCfg.model } : {}),
               fallbackReason: "institutional_retrieval_failed_no_ai_guess",
+            };
+          } else if (isUnpublishedFutureYear) {
+            aiMeta = {
+              usedAi: false,
+              provider: aiCfg.provider,
+              queryClass: "MIXED",
+              ...(aiCfg.model ? { model: aiCfg.model } : {}),
+              fallbackReason: "future_year_unavailable_no_ai_guess",
             };
           } else if (isStrictDeterministicProjection(preContract) || routeDecision.skipAiOverlay) {
             aiMeta = {
@@ -3760,6 +3933,20 @@ export const Route = createFileRoute("/api/public/ask")({
           if (repaired.sourceUrl) finalPayload["sourceUrl"] = repaired.sourceUrl;
           if (repaired.pdfUrl) finalPayload["pdfUrl"] = repaired.pdfUrl;
         }
+
+        logRoutingDecision({
+          route: aiMeta.queryClass ?? routeDecision.queryClass,
+          reason: routeDecision.reason,
+          usedContext: Boolean(routeDecision.usedContext),
+          institutionalRetrievalAttempted: true,
+          geminiInvoked: Boolean(
+            aiMeta.usedAi || (aiMeta.errorCode && aiMeta.errorCode !== "none"),
+          ),
+          officialSourcesFound: Boolean(payload["documentMatched"] || payload["answerFound"]),
+          clarificationRequired: payload["status"] === "clarification_needed",
+          fallbackOccurred: Boolean(aiMeta.errorCode && aiMeta.errorCode !== "none"),
+          errorCode: aiMeta.errorCode,
+        });
 
         return respond({
           ...finalPayload,

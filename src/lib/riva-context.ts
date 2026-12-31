@@ -59,7 +59,12 @@ export type ContextDomain =
   | "calculator"
   | "stats"
   | "general_educational"
+  | "general_conversation"
   | "none";
+
+export function isInstitutionalDomain(domain: ContextDomain): boolean {
+  return domain !== "none" && domain !== "general_educational" && domain !== "general_conversation";
+}
 
 export type ActiveContext = {
   domain: ContextDomain;
@@ -248,6 +253,12 @@ const UNIT_ORDER = ["UNIT I", "UNIT II", "UNIT III", "UNIT IV", "UNIT V", "UNIT 
 
 const MINI_QA_PREFIX_RE =
   /^(?:-\s*L\s*[—–-]\s*Lecture|SEC\s*[—–-]\s*Skill Enhancement|MC\s*[—–-]\s*Mandatory Course|Credits measure|A credit hour|A theory subject|A practical \(laboratory\) subject|A lecture period|A tutorial period|A practical period|(?:BS|ES|HS|PC|PE|OE|PR|SC)\s*(?:\/\s*[A-Z]+)?\s*[—–-]|MOOCs\s*[—–-]|\d+\/\d+\/\d+ means \d+ lecture)/i;
+
+const CAPABILITY_REPLY_RE =
+  /^I'm here to help with both college information and general learning:|^Yes! I can help you learn programming, debug errors/i;
+
+const GREETING_OR_CHAT_REPLY_RE =
+  /^(?:Hey! 👋|Hello! 👋|Anytime! Glad I could help|See you later! All the best|I'm doing great and ready to help|Take a quick breather — I've got you|I'm RIVA, an AI-powered assistant for R\.V\.R\.|Nice to meet you! Feel free to ask|Sounds good! Let me know whenever you have a question|Of course — go ahead! College info)/i;
 
 const UNRELATED_ASSISTANT_RE =
   /^(?:Namaste! I'm RIVA|Happy to help!|Bye!|I'm RIVA \(RVRJC|I couldn't find verified official RVRJC information matching that request|I can only answer using verified official RVRJC|📊 RIVA|📊 Available Official|📊 Official |🗓️ Official Examination|📢 Official Examination|Official (?:2026-27|BBA|M\.Tech|MBA|MCA) (?:Proposed )?(?:Category-B )?Tuition Fee|The official 2026-27 fee structure|Official autonomous semester examination results|Use the \*\*(?:Syllabus|Library|Notices|Regulations|Coverage)|Open the \*\*(?:Campus Map|Admissions)|Official placement drives|🏠)/i;
@@ -947,6 +958,34 @@ export function reconstructStateFromHistory(history: TurnMsg[], sessionId = ""):
       entities = [];
       pending = null;
       compactHist.push({ turn: curTurn, role: "assistant", domain: "notices" });
+      lastMatchedAssistant = true;
+      continue;
+    }
+
+    // 9.5) Fast-path capability / greeting / casual chat replies (preserves topic for follow-ups like "And apart from that?")
+    if (CAPABILITY_REPLY_RE.test(text)) {
+      active = {
+        ...createEmptyActiveContext(curTurn),
+        domain: "general_conversation",
+        generalTopic: "RIVA capabilities",
+      };
+      entities = [];
+      pending = null;
+      compactHist.push({ turn: curTurn, role: "assistant", domain: "general_conversation" });
+      lastMatchedAssistant = true;
+      continue;
+    }
+    if (GREETING_OR_CHAT_REPLY_RE.test(text)) {
+      active = {
+        ...createEmptyActiveContext(curTurn),
+        domain: "general_conversation",
+        ...(active.domain === "general_conversation" && active.generalTopic
+          ? { generalTopic: active.generalTopic }
+          : {}),
+      };
+      entities = [];
+      pending = null;
+      compactHist.push({ turn: curTurn, role: "assistant", domain: "general_conversation" });
       lastMatchedAssistant = true;
       continue;
     }

@@ -94,7 +94,8 @@ export type RetrievalStatus =
   | "ambiguous"
   | "invalid_request"
   | "notice_results"
-  | "comparison_ready";
+  | "comparison_ready"
+  | "ai_unavailable";
 
 export type StrictRetrievalResult = {
   schemaVersion: "4.0.0";
