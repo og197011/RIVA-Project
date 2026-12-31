@@ -33,7 +33,7 @@ import {
   CampusMapSection,
   InfoSection,
 } from "@/components/riva/CampusSections";
-import { DocumentPreviewModal } from "@/components/riva/DocumentPreviewModal";
+import { DocumentPreviewModal, type PreviewMeta } from "@/components/riva/DocumentPreviewModal";
 import { FAQ } from "@/lib/rvrjc-kb";
 import type { RivaStats } from "@/lib/riva-data";
 import type { NoticeItem } from "@/lib/riva-retrieval";
@@ -198,7 +198,12 @@ function RivaApp() {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [chatOpen, setChatOpen] = useState(false);
   const [queuedPrompt, setQueuedPrompt] = useState<string | null>(null);
-  const [preview, setPreview] = useState<{ title: string; url: string } | null>(null);
+  const [preview, setPreview] = useState<{
+    title: string;
+    url: string;
+    page?: number | undefined;
+    sourcePage?: string | undefined;
+  } | null>(null);
   const [stats, setStats] = useState<RivaStats | null>(null);
   const [latestNotices, setLatestNotices] = useState<NoticeItem[]>([]);
 
@@ -239,7 +244,13 @@ function RivaApp() {
     if (tab !== "assistant") setChatOpen(true);
   };
 
-  const openPreview = (title: string, url: string) => setPreview({ title, url });
+  const openPreview = (title: string, url: string, meta?: PreviewMeta) =>
+    setPreview({
+      title,
+      url,
+      ...(meta?.page !== undefined ? { page: meta.page } : {}),
+      ...(meta?.sourcePage ? { sourcePage: meta.sourcePage } : {}),
+    });
 
   return (
     <div className="min-h-screen bg-[#f6f8fb] text-slate-900">
@@ -568,7 +579,7 @@ function RivaApp() {
           {tab === "syllabus" && (
             <SyllabusExplorer onPreviewUrl={openPreview} onAskAbout={askRiva} />
           )}
-          {tab === "notices" && <NoticesPanel />}
+          {tab === "notices" && <NoticesPanel onPreviewUrl={openPreview} />}
           {tab === "regulations" && (
             <RegulationsTools onPreviewUrl={openPreview} onAskAbout={askRiva} />
           )}
@@ -699,6 +710,8 @@ function RivaApp() {
         <DocumentPreviewModal
           title={preview.title}
           url={preview.url}
+          page={preview.page}
+          sourcePage={preview.sourcePage}
           onClose={() => setPreview(null)}
         />
       )}

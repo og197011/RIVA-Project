@@ -1,8 +1,38 @@
 import { useEffect, useState } from "react";
-import { Bell, Calendar, ChevronLeft, ChevronRight, ExternalLink, Loader2, Search } from "lucide-react";
+import {
+  Bell,
+  Calendar,
+  ChevronLeft,
+  ChevronRight,
+  ExternalLink,
+  FileText,
+  Loader2,
+  Search,
+} from "lucide-react";
+import type { PreviewMeta } from "@/components/riva/DocumentPreviewModal";
 import type { NoticeItem } from "@/lib/riva-retrieval";
 
-const DEPTS = ["ALL", "INSTITUTIONAL", "CSE", "ECE", "EEE", "IT", "ME", "CE", "CHEMICAL", "CSM", "CSD", "CSO", "CSBS", "AI", "AIDS", "QTC", "MCA", "MBA", "BBA"];
+const DEPTS = [
+  "ALL",
+  "INSTITUTIONAL",
+  "CSE",
+  "ECE",
+  "EEE",
+  "IT",
+  "ME",
+  "CE",
+  "CHEMICAL",
+  "CSM",
+  "CSD",
+  "CSO",
+  "CSBS",
+  "AI",
+  "AIDS",
+  "QTC",
+  "MCA",
+  "MBA",
+  "BBA",
+];
 const REGS = ["ALL", "R26", "R25", "R24", "R21", "R20", "R18", "R17", "R16", "R12"];
 const CATS = [
   ["all", "All Categories"],
@@ -14,9 +44,19 @@ const CATS = [
   ["placements", "Placements"],
 ];
 const MONTHS = [
-  ["", "All Months"], ["01", "Jan"], ["02", "Feb"], ["03", "Mar"], ["04", "Apr"],
-  ["05", "May"], ["06", "Jun"], ["07", "Jul"], ["08", "Aug"], ["09", "Sep"],
-  ["10", "Oct"], ["11", "Nov"], ["12", "Dec"],
+  ["", "All Months"],
+  ["01", "Jan"],
+  ["02", "Feb"],
+  ["03", "Mar"],
+  ["04", "Apr"],
+  ["05", "May"],
+  ["06", "Jun"],
+  ["07", "Jul"],
+  ["08", "Aug"],
+  ["09", "Sep"],
+  ["10", "Oct"],
+  ["11", "Nov"],
+  ["12", "Dec"],
 ];
 const YEARS = ["", "2026", "2025", "2024", "2023", "2022", "2021", "2020", "2019", "2018"];
 
@@ -29,7 +69,11 @@ type ApiRes = {
   items: NoticeItem[];
 };
 
-export function NoticesPanel() {
+export function NoticesPanel({
+  onPreviewUrl,
+}: {
+  onPreviewUrl?: ((title: string, url: string, meta?: PreviewMeta) => void) | undefined;
+} = {}) {
   const [q, setQ] = useState("");
   const [dept, setDept] = useState("ALL");
   const [reg, setReg] = useState("ALL");
@@ -76,10 +120,12 @@ export function NoticesPanel() {
   return (
     <div className="space-y-4">
       <div>
-        <h2 className="text-xl font-extrabold text-[#0d2a5c]">Notices, Circulars &amp; Notifications</h2>
+        <h2 className="text-xl font-extrabold text-[#0d2a5c]">
+          Notices, Circulars &amp; Notifications
+        </h2>
         <p className="mt-1 text-sm text-slate-600">
-          Filter official examination notifications, academic calendars, circulars, newsletters,
-          and institutional notices. Publication dates are always shown separately from collection
+          Filter official examination notifications, academic calendars, circulars, newsletters, and
+          institutional notices. Publication dates are always shown separately from collection
           dates.
         </p>
       </div>
@@ -99,22 +145,90 @@ export function NoticesPanel() {
           />
         </div>
         <div className="mt-3 grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-6">
-          <select aria-label="Department" value={dept} onChange={(e) => { setDept(e.target.value); setPage(1); }} className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-2 text-xs font-semibold">
-            {DEPTS.map((d) => <option key={d} value={d}>{d === "ALL" ? "All Depts" : d}</option>)}
+          <select
+            aria-label="Department"
+            value={dept}
+            onChange={(e) => {
+              setDept(e.target.value);
+              setPage(1);
+            }}
+            className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-2 text-xs font-semibold"
+          >
+            {DEPTS.map((d) => (
+              <option key={d} value={d}>
+                {d === "ALL" ? "All Depts" : d}
+              </option>
+            ))}
           </select>
-          <select aria-label="Regulation" value={reg} onChange={(e) => { setReg(e.target.value); setPage(1); }} className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-2 text-xs font-semibold">
-            {REGS.map((r) => <option key={r} value={r}>{r === "ALL" ? "All Regs" : r}</option>)}
+          <select
+            aria-label="Regulation"
+            value={reg}
+            onChange={(e) => {
+              setReg(e.target.value);
+              setPage(1);
+            }}
+            className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-2 text-xs font-semibold"
+          >
+            {REGS.map((r) => (
+              <option key={r} value={r}>
+                {r === "ALL" ? "All Regs" : r}
+              </option>
+            ))}
           </select>
-          <select aria-label="Category" value={cat} onChange={(e) => { setCat(e.target.value); setPage(1); }} className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-2 text-xs font-semibold">
-            {CATS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+          <select
+            aria-label="Category"
+            value={cat}
+            onChange={(e) => {
+              setCat(e.target.value);
+              setPage(1);
+            }}
+            className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-2 text-xs font-semibold"
+          >
+            {CATS.map(([v, l]) => (
+              <option key={v} value={v}>
+                {l}
+              </option>
+            ))}
           </select>
-          <select aria-label="Month" value={month} onChange={(e) => { setMonth(e.target.value); setPage(1); }} className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-2 text-xs font-semibold">
-            {MONTHS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+          <select
+            aria-label="Month"
+            value={month}
+            onChange={(e) => {
+              setMonth(e.target.value);
+              setPage(1);
+            }}
+            className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-2 text-xs font-semibold"
+          >
+            {MONTHS.map(([v, l]) => (
+              <option key={v} value={v}>
+                {l}
+              </option>
+            ))}
           </select>
-          <select aria-label="Year" value={year} onChange={(e) => { setYear(e.target.value); setPage(1); }} className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-2 text-xs font-semibold">
-            {YEARS.map((y) => <option key={y} value={y}>{y || "All Years"}</option>)}
+          <select
+            aria-label="Year"
+            value={year}
+            onChange={(e) => {
+              setYear(e.target.value);
+              setPage(1);
+            }}
+            className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-2 text-xs font-semibold"
+          >
+            {YEARS.map((y) => (
+              <option key={y} value={y}>
+                {y || "All Years"}
+              </option>
+            ))}
           </select>
-          <select aria-label="Sort order" value={sort} onChange={(e) => { setSort(e.target.value); setPage(1); }} className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-2 text-xs font-semibold">
+          <select
+            aria-label="Sort order"
+            value={sort}
+            onChange={(e) => {
+              setSort(e.target.value);
+              setPage(1);
+            }}
+            className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-2 text-xs font-semibold"
+          >
             <option value="newest">Newest first</option>
             <option value="oldest">Oldest first</option>
           </select>
@@ -122,7 +236,11 @@ export function NoticesPanel() {
       </div>
 
       <div className="text-xs text-slate-600">
-        {loading ? "Filtering notices..." : data ? `${data.total.toLocaleString()} official notices found` : ""}
+        {loading
+          ? "Filtering notices..."
+          : data
+            ? `${data.total.toLocaleString()} official notices found`
+            : ""}
       </div>
 
       {loading && !data && (
@@ -163,7 +281,20 @@ export function NoticesPanel() {
               </div>
             </div>
             <div className="flex shrink-0 items-center gap-2">
-              {n.url && (
+              {n.url && onPreviewUrl && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onPreviewUrl(n.title, n.url, {
+                      ...(n.source_page ? { sourcePage: n.source_page } : {}),
+                    })
+                  }
+                  className="inline-flex items-center gap-1 rounded-lg bg-[#0d2a5c] px-3 py-1.5 text-xs font-bold text-white hover:bg-[#091f45]"
+                >
+                  <FileText className="h-3 w-3" /> Preview
+                </button>
+              )}
+              {n.url && !onPreviewUrl && (
                 <a
                   href={n.url}
                   target="_blank"
@@ -171,6 +302,17 @@ export function NoticesPanel() {
                   className="inline-flex items-center gap-1 rounded-lg bg-[#0d2a5c] px-3 py-1.5 text-xs font-bold text-white hover:bg-[#091f45]"
                 >
                   Open <ExternalLink className="h-3 w-3" />
+                </a>
+              )}
+              {n.url && onPreviewUrl && (
+                <a
+                  href={n.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  aria-label="Open official notice in new tab"
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-600 hover:border-[#0d2a5c] hover:text-[#0d2a5c]"
+                >
+                  <ExternalLink className="h-3 w-3" />
                 </a>
               )}
               {n.source_page && n.source_page !== n.url && (
@@ -190,13 +332,23 @@ export function NoticesPanel() {
 
       {data && data.totalPages > 1 && (
         <div className="flex items-center justify-center gap-3 pt-2">
-          <button type="button" disabled={page <= 1} onClick={() => setPage((p) => Math.max(1, p - 1))} className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-bold text-[#0d2a5c] disabled:opacity-40">
+          <button
+            type="button"
+            disabled={page <= 1}
+            onClick={() => setPage((p) => Math.max(1, p - 1))}
+            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-bold text-[#0d2a5c] disabled:opacity-40"
+          >
             <ChevronLeft className="h-4 w-4" /> Prev
           </button>
           <span className="text-xs font-semibold text-slate-600">
             Page {data.page} / {data.totalPages}
           </span>
-          <button type="button" disabled={page >= data.totalPages} onClick={() => setPage((p) => Math.min(data.totalPages, p + 1))} className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-bold text-[#0d2a5c] disabled:opacity-40">
+          <button
+            type="button"
+            disabled={page >= data.totalPages}
+            onClick={() => setPage((p) => Math.min(data.totalPages, p + 1))}
+            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-bold text-[#0d2a5c] disabled:opacity-40"
+          >
             Next <ChevronRight className="h-4 w-4" />
           </button>
         </div>

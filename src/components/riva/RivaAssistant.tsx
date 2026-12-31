@@ -37,7 +37,6 @@ import {
   removeFeedbackReport,
   removeHistoryEntry,
   removeSavedAnswer,
-  toggleBookmarkedPdf,
   toggleSavedAnswer,
   type BookmarkedPdfEntry,
   type FeedbackReport,
@@ -45,6 +44,7 @@ import {
   type SavedAnswerEntry,
   type StoredSourceMeta,
 } from "@/lib/riva-client-storage";
+import type { PreviewMeta } from "@/components/riva/DocumentPreviewModal";
 
 const STORAGE_KEY = "riva_chat_v44";
 
@@ -195,7 +195,7 @@ type Props = {
   onOpenChange: (v: boolean) => void;
   queuedPrompt: string | null;
   onQueuedPromptConsumed: () => void;
-  onPreviewUrl?: (title: string, url: string) => void;
+  onPreviewUrl?: (title: string, url: string, meta?: PreviewMeta) => void;
   inline?: boolean;
 };
 
@@ -382,7 +382,111 @@ function CodeBlock({ language, content }: { language: string; content: string })
   );
 }
 
-function renderFormattedTextBlock(content: string, keyPrefix: string) {
+const ACADEMIC_SUBJECT_HEADING_RE = /^[A-Z]{2,5}(?:\/[A-Z0-9]+)?\d{2,3}[A-Z]?\s+[—–-]\s+\S/;
+
+function extractReliablePageNumber(m: ChatMessage): number | undefined {
+  for (const prov of m.provenance ?? []) {
+    if (!prov.pageRef) continue;
+    const match = prov.pageRef.match(/\b(?:page|p\.?)\s*(\d{1,4})\b/i);
+    if (match?.[1]) {
+      const n = Number.parseInt(match[1], 10);
+      if (Number.isInteger(n) && n >= 1 && n <= 2000) return n;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Cleans redundant document identity / verification / booklet boilerplate out of normal
+ * academic answer display & clipboard copy, placing a single compact top identification
+ * line (e.g. `R24 · Sem 3 · CS211`) above a clean subject heading.
+ * Pure presentation transform — never alters underlying retrieval/context state.
+ */
+function formatAcademicAnswerForDisplay(m: ChatMessage): {
+  idLine: string;
+  bodyText: string;
+  isAcademicDoc: boolean;
+} {
+  const raw = String(m.text ?? "").trim();
+  const isPureAi = Boolean(m.aiMeta?.usedAi && m.aiMeta.queryClass === "GENERAL");
+  const isDiagnosticDocQuery =
+    /^(?:.*?\n)*(?:Official Document Used:|Original Official PDF:)/m.test(raw);
+  const isSmallTalkOrReset =
+    m.reason === "small_talk" ||
+    m.reason === "conversation_reset" ||
+    m.reason === "prompt_injection_blocked";
+
+  if (isPureAi || isDiagnosticDocQuery || isSmallTalkOrReset || !m.source) {
+    return { idLine: "", bodyText: raw, isAcademicDoc: false };
+  }
+
+  const lines = raw.split("\n");
+  let semFromIdent = "";
+  const keptLines: string[] = [];
+
+  for (const ln of lines) {
+    const t = ln.trim();
+    if (/^Identifiers:\s*/i.test(t)) {
+      const sm = t.match(/\bSemester\s+([1-8])\b/i);
+      if (sm?.[1]) semFromIdent = sm[1];
+      continue;
+    }
+    if (/^Verification:\s*/i.test(t)) continue;
+    if (/^Source Booklet:\s*/i.test(t)) continue;
+    keptLines.push(ln);
+  }
+
+  // Normalize subject heading on the first non-empty line (remove leading icon, `Syllabus`, and trailing `(R24, CSE, Semester 3)`).
+  const firstIdx = keptLines.findIndex((l) => l.trim().length > 0);
+  if (firstIdx >= 0) {
+    let head = (keptLines[firstIdx] ?? "").trim().replace(/^(?:📄|📘)\s*/, "");
+    const parenSem = head.match(/\(\s*R\d{2}[^)]*Semester\s+([1-8])[^)]*\)\s*$/i);
+    if (parenSem?.[1] && !semFromIdent) semFromIdent = parenSem[1];
+    head = head
+      .replace(/\s*\(\s*R\d{2}[^)]*\)\s*$/i, "")
+      .replace(/\s+\(in\s+[^)]+\)\s*$/i, "")
+      .replace(/\s+(?:Lab\s+)?Syllabus$/i, "")
+      .replace(/^([A-Z]{2,5}(?:\/[A-Z0-9]+)?\d{2,3}[A-Z]?)\s+-\s+/, "$1 — ")
+      .trim();
+    keptLines[firstIdx] = head;
+  }
+
+  const bodyText = keptLines
+    .join("\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+
+  const semFromTitle = m.source.title?.match(/\bSemester\s+([1-8])\b/i)?.[1] || "";
+  const sem = semFromIdent || semFromTitle;
+  const reg = m.source.regulation?.trim() || "";
+  const code = m.source.subjectCode?.trim() || "";
+  const dept = m.source.department?.trim() || "";
+  const docType = m.source.documentType?.trim() || "";
+
+  let idParts: string[];
+  if (code) {
+    idParts = [reg, sem ? `Sem ${sem}` : "", code];
+  } else if (docType && /regulation/i.test(docType)) {
+    idParts = [reg, dept && dept !== "INSTITUTIONAL" ? dept : "", docType];
+  } else {
+    idParts = [reg, sem ? `Sem ${sem}` : "", dept && dept !== "INSTITUTIONAL" ? dept : ""];
+  }
+  const idLine = idParts.filter(Boolean).join(" · ");
+
+  return {
+    idLine,
+    bodyText,
+    isAcademicDoc: Boolean(
+      idLine || ACADEMIC_SUBJECT_HEADING_RE.test(bodyText.split("\n")[0] ?? ""),
+    ),
+  };
+}
+
+function renderFormattedTextBlock(
+  content: string,
+  keyPrefix: string,
+  isFirstAcademicBlock = false,
+) {
   const lines = content.split("\n");
   const hasRichStructure = lines.some(
     (l) =>
@@ -393,7 +497,9 @@ function renderFormattedTextBlock(content: string, keyPrefix: string) {
       /^---+$/.test(l.trim()) ||
       /^\d+\.\s+/.test(l.trim()) ||
       /^UNIT\s+(?:I|II|III|IV|V|VI)$/i.test(l.trim()) ||
-      /^\s{2,}[-•]\s+/.test(l),
+      /^\s{2,}[-•]\s+/.test(l) ||
+      /^[-•*]\s+/.test(l.trim()) ||
+      (isFirstAcademicBlock && ACADEMIC_SUBJECT_HEADING_RE.test(l.trim())),
   );
   if (!hasRichStructure) {
     return content;
@@ -403,6 +509,17 @@ function renderFormattedTextBlock(content: string, keyPrefix: string) {
       {lines.map((line, li) => {
         const trimmed = line.trim();
         if (!trimmed) return <div key={`${keyPrefix}-sp-${li}`} className="h-1" />;
+        if (isFirstAcademicBlock && li === 0 && ACADEMIC_SUBJECT_HEADING_RE.test(trimmed)) {
+          return (
+            <div
+              key={`${keyPrefix}-subj-${li}`}
+              data-riva-subject-heading="true"
+              className="pb-1.5 text-[15px] font-semibold leading-snug tracking-tight text-[#8b1e24]"
+            >
+              {trimmed}
+            </div>
+          );
+        }
         if (/^---+$/.test(trimmed)) {
           return <hr key={`${keyPrefix}-hr-${li}`} className="my-2 border-slate-300" />;
         }
@@ -421,7 +538,8 @@ function renderFormattedTextBlock(content: string, keyPrefix: string) {
           return (
             <div
               key={`${keyPrefix}-u-${li}`}
-              className="mt-1 text-[12px] font-extrabold tracking-wide text-[#0d2a5c]"
+              data-riva-unit-heading="true"
+              className="mt-2.5 mb-0.5 text-[12px] font-bold uppercase tracking-wider text-[#0d2a5c]"
             >
               {trimmed.toUpperCase()}
             </div>
@@ -432,9 +550,9 @@ function renderFormattedTextBlock(content: string, keyPrefix: string) {
           return (
             <div
               key={`${keyPrefix}-n-${li}`}
-              className="flex items-start gap-1.5 pl-6 text-[12.5px]"
+              className="flex items-start gap-2 pl-7 py-[1px] text-[12.5px] leading-relaxed text-slate-700"
             >
-              <span className="mt-[6px] h-1.5 w-1.5 shrink-0 rounded-full border border-[#0d2a5c]" />
+              <span className="mt-[7px] h-1.5 w-1.5 shrink-0 rounded-full border border-slate-400" />
               <span>{renderInlineBold(item, `${keyPrefix}-ni-${li}`)}</span>
             </div>
           );
@@ -444,9 +562,9 @@ function renderFormattedTextBlock(content: string, keyPrefix: string) {
           return (
             <div
               key={`${keyPrefix}-l-${li}`}
-              className="flex items-start gap-1.5 pl-2 text-[12.5px]"
+              className="flex items-start gap-2 pl-3.5 py-[1px] text-[13px] leading-relaxed text-slate-800"
             >
-              <span className="mt-[6px] h-1.5 w-1.5 shrink-0 rounded-full bg-[#0d2a5c]" />
+              <span className="mt-[8px] h-1.5 w-1.5 shrink-0 rounded-full bg-slate-500" />
               <span>{renderInlineBold(item, `${keyPrefix}-li-${li}`)}</span>
             </div>
           );
@@ -456,17 +574,27 @@ function renderFormattedTextBlock(content: string, keyPrefix: string) {
           return (
             <div
               key={`${keyPrefix}-num-${li}`}
-              className="flex items-start gap-1.5 pl-2 text-[12.5px]"
+              className="flex items-start gap-1.5 pl-2 text-[13px] leading-relaxed"
             >
-              <span className="shrink-0 font-bold text-[#0d2a5c]">{numMatch[1]}.</span>
+              <span className="shrink-0 font-semibold text-[#0d2a5c]">{numMatch[1]}.</span>
               <span>{renderInlineBold(numMatch[2] ?? "", `${keyPrefix}-numi-${li}`)}</span>
             </div>
           );
         }
         if (/^\*\*[^*]+\*\*$/.test(trimmed)) {
+          const inner = trimmed.slice(2, -2);
+          const isTopicHeading = /^\d+\.\s+/.test(inner);
           return (
-            <div key={`${keyPrefix}-h-${li}`} className="pt-1 text-[13px] font-bold text-[#0d2a5c]">
-              <strong>{trimmed.slice(2, -2)}</strong>
+            <div
+              key={`${keyPrefix}-h-${li}`}
+              data-riva-topic-heading={isTopicHeading ? "true" : undefined}
+              className={
+                isTopicHeading
+                  ? "pt-1.5 pb-0.5 text-[13px] font-semibold text-slate-900"
+                  : "pt-1 text-[13px] font-semibold text-[#0d2a5c]"
+              }
+            >
+              {inner}
             </div>
           );
         }
@@ -480,12 +608,12 @@ function renderFormattedTextBlock(content: string, keyPrefix: string) {
   );
 }
 
-function renderBlocks(blocks: MessageBlock[]) {
+function renderBlocks(blocks: MessageBlock[], isAcademicDoc = false) {
   return blocks.map((b, bi) => {
     if (b.kind === "text") {
       return (
         <div key={`t-${bi}`} className={bi > 0 ? "mt-2.5" : ""}>
-          {renderFormattedTextBlock(b.content, `t-${bi}`)}
+          {renderFormattedTextBlock(b.content, `t-${bi}`, isAcademicDoc && bi === 0)}
         </div>
       );
     }
@@ -538,11 +666,15 @@ function AssistantMessageBody({
   expanded,
   onToggleExpand,
   aiMeta,
+  idLine,
+  isAcademicDoc,
 }: {
   text: string;
   expanded: boolean;
   onToggleExpand: () => void;
   aiMeta?: AssistantAiMeta | undefined;
+  idLine?: string | undefined;
+  isAcademicDoc?: boolean | undefined;
 }) {
   const blocks = useMemo(() => parseMessageBlocks(text), [text]);
   const hasCodeBlock = blocks.some((b) => b.kind === "code");
@@ -594,7 +726,15 @@ function AssistantMessageBody({
 
   return (
     <div>
-      {renderBlocks(visibleBlocks)}
+      {idLine && (
+        <div
+          data-riva-id-line="true"
+          className="mb-1 text-[11px] font-semibold tracking-wide text-slate-500"
+        >
+          {idLine}
+        </div>
+      )}
+      {renderBlocks(visibleBlocks, Boolean(isAcademicDoc))}
       {isLong && (hiddenCount > 0 || expanded) && (
         <button
           type="button"
@@ -1284,13 +1424,22 @@ export function RivaAssistant({
         <div className="mt-2 flex flex-col gap-3">
           {messages.map((m, msgIdx) => {
             const isLastMessage = msgIdx === messages.length - 1;
-            const parsedBlocks = m.role === "assistant" ? parseMessageBlocks(m.text) : [];
+            const displayAcademic =
+              m.role === "assistant"
+                ? formatAcademicAnswerForDisplay(m)
+                : { idLine: "", bodyText: m.text, isAcademicDoc: false };
+            const copyContent =
+              m.role === "assistant" ? displayAcademic.bodyText || m.text : m.text;
+            const parsedBlocks = m.role === "assistant" ? parseMessageBlocks(copyContent) : [];
             const hasTable = parsedBlocks.some((b) => b.kind === "table");
             const isSaved =
               m.role === "assistant" && savedAnswers.some((sa) => sa.answerId === m.id);
             const verifiedPdfUrl = m.role === "assistant" ? safeHttpUrl(m.pdfUrl) : null;
-            const isPdfBookmarked =
-              Boolean(verifiedPdfUrl) && bookmarkedPdfs.some((bp) => bp.pdfUrl === verifiedPdfUrl);
+            const previewPage = m.role === "assistant" ? extractReliablePageNumber(m) : undefined;
+            const safeSourcePage =
+              m.role === "assistant" ? safeHttpUrl(m.source?.sourcePage) : null;
+            const visibleConflicts =
+              m.conflicts?.filter((cf) => cf.kind !== "combined_vs_standalone_pdf") ?? [];
             const isMetaOnlyNoDocLink =
               Boolean(m.suppressLinks) ||
               m.reason === "subject_credits_matched" ||
@@ -1304,6 +1453,15 @@ export function RivaAssistant({
               m.reason === "small_talk" ||
               m.reason === "conversation_reset" ||
               Boolean(m.reason?.startsWith("general_educational"));
+            const showPreviewBtn = Boolean(verifiedPdfUrl && !isMetaOnlyNoDocLink && onPreviewUrl);
+            const showSourcePageLink = Boolean(
+              !isMetaOnlyNoDocLink && safeSourcePage && safeSourcePage !== verifiedPdfUrl,
+            );
+            const showStandaloneExternalLink = Boolean(
+              !isMetaOnlyNoDocLink &&
+              !showPreviewBtn &&
+              (verifiedPdfUrl || safeHttpUrl(m.sourceUrl)),
+            );
             const questionForMsg =
               m.questionText ??
               (msgIdx > 0 && messages[msgIdx - 1]?.role === "user"
@@ -1355,7 +1513,9 @@ export function RivaAssistant({
 
                   {m.role === "assistant" ? (
                     <AssistantMessageBody
-                      text={m.text}
+                      text={copyContent}
+                      idLine={displayAcademic.idLine}
+                      isAcademicDoc={displayAcademic.isAcademicDoc}
                       aiMeta={m.aiMeta}
                       expanded={Boolean(expandedIds[m.id])}
                       onToggleExpand={() =>
@@ -1366,10 +1526,10 @@ export function RivaAssistant({
                     m.text
                   )}
 
-                  {/* Source Conflict Banner */}
-                  {m.conflicts && m.conflicts.length > 0 && (
+                  {/* Source Conflict Banner (suppresses redundant combined-booklet notices) */}
+                  {visibleConflicts.length > 0 && (
                     <div className="mt-2.5 space-y-1 rounded-lg border border-amber-200 bg-amber-50 p-2 text-[11px] text-amber-950">
-                      {m.conflicts.map((cf, ci) => (
+                      {visibleConflicts.map((cf, ci) => (
                         <div key={`${cf.kind}-${ci}`} className="flex items-start gap-1.5">
                           <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-700" />
                           <div>
@@ -1417,27 +1577,44 @@ export function RivaAssistant({
                   {m.notices && m.notices.length > 0 && (
                     <div className="mt-2.5 space-y-1.5">
                       {m.notices.slice(0, 6).map((n) => (
-                        <a
+                        <div
                           key={n.id}
-                          href={n.url}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="block rounded-lg border border-slate-200 bg-white p-2 text-xs transition hover:border-[#0d2a5c]"
+                          className="flex items-start justify-between gap-2 rounded-lg border border-slate-200 bg-white p-2 text-xs transition hover:border-[#0d2a5c]"
                         >
-                          <div className="font-semibold text-slate-900">
-                            {n.title.slice(0, 120)}
-                          </div>
-                          <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[10.5px] text-slate-500">
-                            <span>{n.department}</span>
-                            {n.regulation && <span>· {n.regulation}</span>}
-                            <span className="inline-flex items-center gap-0.5">
-                              <Calendar className="h-3 w-3" />
-                              {n.publication_date
-                                ? `Published: ${n.publication_date}`
-                                : `Collected: ${n.collection_date}`}
-                            </span>
-                          </div>
-                        </a>
+                          <a
+                            href={n.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="min-w-0 flex-1"
+                          >
+                            <div className="font-semibold text-slate-900 hover:text-[#0d2a5c]">
+                              {n.title.slice(0, 120)}
+                            </div>
+                            <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[10.5px] text-slate-500">
+                              <span>{n.department}</span>
+                              {n.regulation && <span>· {n.regulation}</span>}
+                              <span className="inline-flex items-center gap-0.5">
+                                <Calendar className="h-3 w-3" />
+                                {n.publication_date
+                                  ? `Published: ${n.publication_date}`
+                                  : `Collected: ${n.collection_date}`}
+                              </span>
+                            </div>
+                          </a>
+                          {onPreviewUrl && safeHttpUrl(n.url) && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onPreviewUrl(n.title, n.url, {
+                                  ...(n.source_page ? { sourcePage: n.source_page } : {}),
+                                })
+                              }
+                              className="inline-flex shrink-0 items-center gap-1 rounded-md bg-[#0d2a5c] px-2 py-1 text-[10.5px] font-bold text-white transition hover:bg-[#091f45]"
+                            >
+                              <FileText className="h-3 w-3" /> Preview
+                            </button>
+                          )}
+                        </div>
                       ))}
                     </div>
                   )}
@@ -1459,114 +1636,12 @@ export function RivaAssistant({
                   )}
                 </div>
 
-                {/* SEPARATE Metadata, Official Document Links & Utility Bar (OUTSIDE answer bubble!) */}
+                {/* Minimal Action Row (OUTSIDE answer bubble; no repeated metadata/KB badges) */}
                 {m.role === "assistant" && !m.error && (
                   <div
                     data-riva-answer-meta="true"
                     className="mt-1.5 w-full max-w-[92%] select-none space-y-1.5 px-0.5"
                   >
-                    {m.provenance && m.provenance.length > 0 && !isMetaOnlyNoDocLink && (
-                      <div className="flex flex-wrap gap-1.5 text-[10.5px]">
-                        {m.provenance.slice(0, 6).map((prov, pi) => {
-                          const targetUrl =
-                            safeHttpUrl(prov.pdfUrl) || safeHttpUrl(prov.sourcePage);
-                          const labelParts = [prov.title.slice(0, 38)];
-                          if (prov.clauseRef) labelParts.push(`Cl. ${prov.clauseRef}`);
-                          if (prov.pageRef) labelParts.push(prov.pageRef);
-                          const label = labelParts.join(" · ");
-                          if (prov.pdfUrl && onPreviewUrl && safeHttpUrl(prov.pdfUrl)) {
-                            return (
-                              <button
-                                key={`${prov.sourceId}-${pi}`}
-                                type="button"
-                                onClick={() => onPreviewUrl(prov.title, prov.pdfUrl!)}
-                                className="inline-flex items-center gap-1 rounded-full border border-[#c9d6ea] bg-white px-2 py-0.5 font-semibold text-[#0d2a5c] hover:bg-[#e8f0fb]"
-                              >
-                                <FileText className="h-3 w-3 shrink-0" />
-                                <span className="max-w-[210px] truncate">{label}</span>
-                              </button>
-                            );
-                          }
-                          if (targetUrl) {
-                            return (
-                              <a
-                                key={`${prov.sourceId}-${pi}`}
-                                href={targetUrl}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="inline-flex items-center gap-1 rounded-full border border-[#c9d6ea] bg-white px-2 py-0.5 font-semibold text-[#0d2a5c] hover:bg-[#e8f0fb]"
-                              >
-                                <span className="max-w-[210px] truncate">{label}</span>
-                                <ExternalLink className="h-2.5 w-2.5 shrink-0" />
-                              </a>
-                            );
-                          }
-                          return (
-                            <span
-                              key={`${prov.sourceId}-${pi}`}
-                              className="inline-flex items-center rounded-full border border-slate-200 bg-white px-2 py-0.5 font-semibold text-slate-700"
-                            >
-                              {label}
-                            </span>
-                          );
-                        })}
-                      </div>
-                    )}
-
-                    {m.source && (
-                      <div className="flex flex-wrap gap-1 text-[10px] font-bold">
-                        {m.source.regulation && (
-                          <span className="rounded bg-[#0d2a5c]/10 px-1.5 py-0.5 text-[#0d2a5c]">
-                            {m.source.regulation}
-                          </span>
-                        )}
-                        {m.source.department && (
-                          <span className="rounded bg-slate-200/80 px-1.5 py-0.5 text-slate-800">
-                            {m.source.department}
-                          </span>
-                        )}
-                        {m.source.subjectCode && (
-                          <span className="rounded bg-orange-100 px-1.5 py-0.5 text-orange-900">
-                            {m.source.subjectCode}
-                          </span>
-                        )}
-                        <span className="rounded bg-white px-1.5 py-0.5 text-slate-700 ring-1 ring-slate-200">
-                          {m.source.documentType}
-                        </span>
-                        <span
-                          className={`rounded px-1.5 py-0.5 ${
-                            m.source.verificationStatus === "verified_official"
-                              ? "bg-emerald-100 text-emerald-800"
-                              : "bg-amber-100 text-amber-800"
-                          }`}
-                        >
-                          {m.source.verificationStatus === "verified_official"
-                            ? "Verified Official"
-                            : "Unverified"}
-                        </span>
-                        {m.freshness?.publicationDate && (
-                          <span className="rounded bg-blue-50 px-1.5 py-0.5 text-blue-900">
-                            Published: {m.freshness.publicationDate}
-                          </span>
-                        )}
-                        {m.freshness?.academicYear && (
-                          <span className="rounded bg-indigo-50 px-1.5 py-0.5 text-indigo-900">
-                            AY {m.freshness.academicYear}
-                          </span>
-                        )}
-                        {m.freshness?.datasetVerifiedDate && (
-                          <span className="rounded bg-slate-100 px-1.5 py-0.5 text-slate-600">
-                            Dataset verified: {m.freshness.datasetVerifiedDate}
-                          </span>
-                        )}
-                        {m.freshness?.kbVersion && (
-                          <span className="rounded bg-slate-100 px-1.5 py-0.5 text-slate-600">
-                            {m.freshness.kbVersion}
-                          </span>
-                        )}
-                      </div>
-                    )}
-
                     {m.aiMeta?.usedAi && (
                       <div className="flex flex-wrap gap-1 text-[10px] font-bold">
                         <span
@@ -1589,13 +1664,19 @@ export function RivaAssistant({
                     )}
 
                     <div className="flex flex-wrap items-center gap-1.5">
-                      {verifiedPdfUrl && !isMetaOnlyNoDocLink && onPreviewUrl && (
+                      {showPreviewBtn && (
                         <button
                           type="button"
                           onClick={() =>
-                            onPreviewUrl(
-                              m.source?.title ?? "Official RVRJC Document",
-                              verifiedPdfUrl,
+                            onPreviewUrl!(
+                              displayAcademic.idLine ||
+                                m.source?.title ||
+                                "Official RVRJC Document",
+                              verifiedPdfUrl!,
+                              {
+                                ...(previewPage !== undefined ? { page: previewPage } : {}),
+                                ...(safeSourcePage ? { sourcePage: safeSourcePage } : {}),
+                              },
                             )
                           }
                           className="inline-flex items-center gap-1 rounded-lg bg-[#0d2a5c] px-2.5 py-1 text-[11px] font-bold text-white transition hover:bg-[#091f45]"
@@ -1604,7 +1685,7 @@ export function RivaAssistant({
                           Preview
                         </button>
                       )}
-                      {!isMetaOnlyNoDocLink && (verifiedPdfUrl || safeHttpUrl(m.sourceUrl)) && (
+                      {showStandaloneExternalLink && (
                         <a
                           href={verifiedPdfUrl || safeHttpUrl(m.sourceUrl) || "#"}
                           target="_blank"
@@ -1615,22 +1696,19 @@ export function RivaAssistant({
                           <ExternalLink className="h-3 w-3" />
                         </a>
                       )}
-                      {!isMetaOnlyNoDocLink &&
-                        m.source?.sourcePage &&
-                        safeHttpUrl(m.source.sourcePage) &&
-                        m.source.sourcePage !== (m.pdfUrl || m.sourceUrl) && (
-                          <a
-                            href={safeHttpUrl(m.source.sourcePage) || "#"}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-semibold text-slate-600 hover:text-[#0d2a5c]"
-                          >
-                            Source Page
-                          </a>
-                        )}
+                      {showSourcePageLink && (
+                        <a
+                          href={safeSourcePage || "#"}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-semibold text-slate-600 transition hover:border-[#0d2a5c] hover:text-[#0d2a5c]"
+                        >
+                          Source Page
+                        </a>
+                      )}
                       <button
                         type="button"
-                        onClick={() => void copyToClipboard(`ans-${m.id}`, m.text)}
+                        onClick={() => void copyToClipboard(`ans-${m.id}`, copyContent)}
                         className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-semibold text-slate-600 transition hover:border-[#0d2a5c] hover:text-[#0d2a5c]"
                       >
                         {copiedId === `ans-${m.id}` ? (
@@ -1668,7 +1746,7 @@ export function RivaAssistant({
                           const res = toggleSavedAnswer({
                             answerId: m.id,
                             question: questionForMsg,
-                            answer: m.text,
+                            answer: copyContent,
                             source: sourceMetaForMsg,
                             pdfUrl: verifiedPdfUrl ?? undefined,
                             sourceUrl: m.sourceUrl,
@@ -1684,38 +1762,14 @@ export function RivaAssistant({
                         <Bookmark className={`h-3 w-3 ${isSaved ? "fill-emerald-700" : ""}`} />
                         {isSaved ? "Saved" : "Save"}
                       </button>
-                      {verifiedPdfUrl && !isMetaOnlyNoDocLink && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const res = toggleBookmarkedPdf({
-                              title: m.source?.title || m.sourceLabel || "Official RVRJC PDF",
-                              pdfUrl: verifiedPdfUrl,
-                              sourcePage: m.source?.sourcePage,
-                              regulation: m.source?.regulation,
-                              department: m.source?.department,
-                              subjectCode: m.source?.subjectCode,
-                              documentType: m.source?.documentType,
-                              verificationStatus: m.source?.verificationStatus,
-                            });
-                            setBookmarkedPdfs(res.items);
-                          }}
-                          className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-semibold transition ${
-                            isPdfBookmarked
-                              ? "border-[#0d2a5c] bg-[#e8f0fb] text-[#0d2a5c]"
-                              : "border-slate-200 bg-white text-slate-600 hover:border-[#0d2a5c] hover:text-[#0d2a5c]"
-                          }`}
-                        >
-                          <FileText className="h-3 w-3" />
-                          {isPdfBookmarked ? "Bookmarked" : "Bookmark PDF"}
-                        </button>
-                      )}
                       <button
                         type="button"
                         onClick={() => setReportTarget(m)}
-                        className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-semibold text-slate-600 transition hover:border-amber-400 hover:bg-amber-50 hover:text-amber-900"
+                        title="Report an issue with this answer"
+                        aria-label="Report issue"
+                        className="ml-auto inline-flex items-center justify-center rounded-lg p-1.5 text-slate-400 transition hover:bg-amber-50 hover:text-amber-800"
                       >
-                        <Flag className="h-3 w-3" /> Report
+                        <Flag className="h-3.5 w-3.5" />
                       </button>
                     </div>
                   </div>
