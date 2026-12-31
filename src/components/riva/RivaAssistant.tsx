@@ -123,7 +123,17 @@ export type AssistantAiMeta = {
   usedAi: boolean;
   provider: string;
   model?: string | undefined;
-  queryClass?: "INSTITUTIONAL" | "GENERAL" | "MIXED" | undefined;
+  queryClass?:
+    | "GREETING"
+    | "CAPABILITY"
+    | "THANKS"
+    | "GOODBYE"
+    | "GENERAL_CONVERSATION"
+    | "INSTITUTIONAL"
+    | "GENERAL"
+    | "MIXED"
+    | "CLARIFICATION_REQUIRED"
+    | undefined;
   latencyMs?: number | undefined;
   errorCode?: string | undefined;
   fallbackReason?: string | undefined;
@@ -510,21 +520,37 @@ function AssistantMessageBody({
   text,
   expanded,
   onToggleExpand,
+  aiMeta,
 }: {
   text: string;
   expanded: boolean;
   onToggleExpand: () => void;
+  aiMeta?: AssistantAiMeta | undefined;
 }) {
   const blocks = useMemo(() => parseMessageBlocks(text), [text]);
+  const hasCodeBlock = blocks.some((b) => b.kind === "code");
+  const isAiGeneralOrMixed =
+    Boolean(aiMeta?.usedAi) && (aiMeta?.queryClass === "GENERAL" || aiMeta?.queryClass === "MIXED");
   const isSemesterTwoTable =
     text.includes("Theory Subjects") && text.includes("Laboratories") && blocks.length <= 8;
-  const isLong = !isSemesterTwoTable && (text.length > 850 || blocks.length > 4);
+  // Keep AI educational answers, programming code blocks, and mixed official+AI explanations
+  // immediately visible instead of hiding code/commentary behind "Expand full details".
+  // Ordinary long institutional answers retain their compact Deployment.7 auto-collapse.
+  const isLong =
+    !isSemesterTwoTable &&
+    (isAiGeneralOrMixed || hasCodeBlock
+      ? text.length > 4500 || blocks.length > 24
+      : text.length > 850 || blocks.length > 4);
 
   const { visibleBlocks, hiddenCount } = useMemo(() => {
     if (!isLong || expanded || blocks.length <= 2) {
       return { visibleBlocks: blocks, hiddenCount: 0 };
     }
-    // Keep at least 2 complete atomic blocks (or up to 3 blocks within ~850 chars), never cutting inside a table
+    const firstCodeIdx = blocks.findIndex((b) => b.kind === "code");
+    const minKeepForCode = firstCodeIdx >= 0 ? firstCodeIdx + 1 : 0;
+    const budget = isAiGeneralOrMixed || hasCodeBlock ? 3500 : 850;
+    const maxBlocks = isAiGeneralOrMixed || hasCodeBlock ? 18 : 3;
+    // Keep at least 2 complete atomic blocks (and never hide the first code block), never cutting inside a table/code fence
     let charBudget = 0;
     let keep = 0;
     for (let idx = 0; idx < blocks.length; idx++) {
@@ -534,7 +560,11 @@ function AssistantMessageBody({
         blk.kind === "text" || blk.kind === "code"
           ? blk.content.length
           : blk.headers.join(" ").length + blk.rows.reduce((s, r) => s + r.join(" ").length, 0);
-      if (keep >= 2 && (keep >= 3 || charBudget + blkLen > 850)) break;
+      if (
+        keep >= Math.max(2, minKeepForCode) &&
+        (keep >= maxBlocks || charBudget + blkLen > budget)
+      )
+        break;
       charBudget += blkLen;
       keep++;
     }
@@ -543,7 +573,7 @@ function AssistantMessageBody({
       visibleBlocks: blocks.slice(0, safeKeep),
       hiddenCount: blocks.length - safeKeep,
     };
-  }, [blocks, isLong, expanded]);
+  }, [blocks, isLong, expanded, isAiGeneralOrMixed, hasCodeBlock]);
 
   return (
     <div>
@@ -1303,6 +1333,7 @@ export function RivaAssistant({
                   {m.role === "assistant" ? (
                     <AssistantMessageBody
                       text={m.text}
+                      aiMeta={m.aiMeta}
                       expanded={Boolean(expandedIds[m.id])}
                       onToggleExpand={() =>
                         setExpandedIds((prev) => ({ ...prev, [m.id]: !prev[m.id] }))

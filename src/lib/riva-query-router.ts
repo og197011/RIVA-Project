@@ -30,7 +30,22 @@ import { normalizeStudentQuery } from "./riva-nlu-normalize";
 import { extractAllRegulations, extractSubjectCodes } from "./riva-retrieval";
 import { detectSubjectAliasMention } from "./riva-subject-aliases";
 
-export type QueryRouteClass = "INSTITUTIONAL" | "GENERAL" | "MIXED";
+export type QueryRouteClass =
+  | "GREETING"
+  | "CAPABILITY"
+  | "THANKS"
+  | "GOODBYE"
+  | "GENERAL_CONVERSATION"
+  | "GENERAL"
+  | "INSTITUTIONAL"
+  | "MIXED"
+  | "CLARIFICATION_REQUIRED";
+
+export type ConversationalFastPath = {
+  intentClass: "GREETING" | "CAPABILITY" | "THANKS" | "GOODBYE" | "GENERAL_CONVERSATION";
+  answer: string;
+  reason: string;
+};
 
 export type QueryRouteDecision = {
   queryClass: QueryRouteClass;
@@ -138,8 +153,144 @@ function isGeneralEducationalContent(q: string): { matched: boolean; reason: str
   return { matched: false, reason: "" };
 }
 
+// Conversational fast-path patterns (ZERO Gemini quota consumed; checked ONLY when no
+// explicit institutional anchor, regulation, subject code, or real educational question exists).
+const GREETING_ADDRESSEE =
+  "(?:riva|buddy|bro|bruh|dude|friend|mate|pal|there|bot|assistant|team|everyone|all|sir|ma'?am|madam|boss|macha|mama|bhayya|anna)";
+const GREETING_ONLY_RE = new RegExp(
+  `^(?:hi+|hello+|hey+|heyy+|hola|yo+|sup|wassup|namaste|namaskaram|vanakkam|greetings|good\\s+(?:morning|afternoon|evening|day)|what'?s\\s+up|howdy)(?:[\\s,!?.]*${GREETING_ADDRESSEE})?(?:[\\s,!?.]*${GREETING_ADDRESSEE})?[\\s!?.]*$`,
+  "i",
+);
+
+const CAPABILITY_RE =
+  /^(?:hey|hi|hello|yo|buddy|riva)?[,\s]*(?:(?:what\s+can\s+you\s+(?:actually\s+|even\s+)?do|what\s+do\s+you\s+do|what\s+(?:all\s+)?can\s+you\s+help(?:\s+me)?\s+with|how\s+can\s+you\s+help(?:\s+me)?|what\s+are\s+your\s+(?:features|capabilities|skills|functions|uses)|who\s+are\s+you|what\s+(?:is|are)\s+riva|tell\s+me\s+(?:about\s+yourself|your\s+name|what\s+you\s+(?:can\s+)?do)|your\s+name|what(?:'s|\s+is)\s+your\s+name|how\s+do(?:es)?\s+(?:this|riva|you)\s+work|help(?:\s+me)?|menu|options|can\s+you\s+(?:teach|help)\s+(?:me\s+)?(?:with\s+)?(?:programming|coding|studies|studying|learning|engineering|college\s+stuff|exams?|placements?))(?:\s+(?:huh|bro|buddy|please|pls|riva|now|here|really|exactly|man|friend|yo))?)[?.!]*$/i;
+
+const THANKS_RE = new RegExp(
+  `^(?:thanks?|thank\\s*you+|thankyou|ty|tysm|thx|much\\s+appreciated|appreciate\\s+it|that(?:'s|\\s+was|\\s+is)\\s+(?:really\\s+|super\\s+|very\\s+)?(?:helpful|great|awesome|useful|nice|clear)|(?:great|awesome|nice|cool|good|perfect)[,\\s]+(?:thanks?|thank\\s+you+)|cheers)(?:[\\s,!?.]*(?:a\\s+lot|so\\s+much|very\\s+much|again|for\\s+the\\s+help|${GREETING_ADDRESSEE}))*[\\s!?.]*$`,
+  "i",
+);
+
+const GOODBYE_RE = new RegExp(
+  `^(?:bye+|good\\s*bye|see\\s+(?:you|ya|u)(?:\\s+(?:later|soon|around|tomorrow|next\\s+time))?|catch\\s+(?:you|ya)\\s+later|talk\\s+to\\s+you\\s+later|ttyl|take\\s+care|good\\s+night|gn|gotta\\s+go[,\\s]*bye?|i'?m\\s+(?:done|leaving)(?:[,\\s]+(?:thanks?|bye+))?)(?:[\\s,!?.]*${GREETING_ADDRESSEE})*[\\s!?.]*$`,
+  "i",
+);
+
+const GENERAL_CONV_RE =
+  /^(?:(?:hey|hi|hello|yo|buddy|riva)[,\s]+)?(?:how\s+are\s+you(?:\s+doing)?|how'?s\s+it\s+going|how\s+do\s+you\s+do|what'?s\s+good|nice\s+to\s+meet\s+you|pleased\s+to\s+meet\s+you|are\s+you\s+(?:a\s+)?(?:robot|human|ai|bot|chatgpt|gemini)|i'?m\s+(?:bored|tired|stressed|stuck|confused|new\s+here)|good\s+job|well\s+done|you'?re\s+(?:awesome|cool|great|helpful|smart|the\s+best)|(?:(?:okay|ok|kk|oh|ah|alright|cool|nice|great|awesome|sweet)[,\s]+)?(?:got\s+it|understood|makes\s+sense|sounds\s+good|no\s+worries|never\s+mind|nevermind)|okay|ok|kk|cool|nice|awesome|great|sweet|alright|haha+|lol|hmm+|uh+|oh+|hey\s+can\s+we\s+chat|let'?s\s+chat|can\s+i\s+ask\s+(?:you\s+)?a\s+question|i\s+have\s+a\s+question)(?:\s+(?:buddy|bro|riva|friend|today|dude|man|there|pls|please))?[?.!]*$/i;
+
 /**
- * Classifies a student query into INSTITUTIONAL, GENERAL, or MIXED.
+ * Classifies pure greetings, capability/help questions, thanks, goodbyes, and brief
+ * casual conversation BEFORE institutional retrieval so friendly messages never hit
+ * institutional no-match fallbacks or consume Gemini free-tier quota unnecessarily.
+ *
+ * Strictly yields to any explicit institutional anchor, regulation, subject code, or
+ * real educational request embedded in the same message (e.g. "Hi buddy, R24 CS221 syllabus").
+ */
+export function detectConversationalFastPath(rawQuestion: string): ConversationalFastPath | null {
+  const raw = String(rawQuestion ?? "").trim();
+  if (!raw || raw.length > 140) return null;
+  const cleaned = raw.replace(/\s+/g, " ").trim();
+  const lower = cleaned.toLowerCase();
+
+  // Never swallow explicit institutional references or subject codes/regulations
+  if (
+    extractAllRegulations(cleaned).length > 0 ||
+    extractSubjectCodes(cleaned).length > 0 ||
+    EXPLICIT_INSTITUTIONAL_ANCHOR_RE.test(lower) ||
+    INSTITUTIONAL_DOC_REQUEST_RE.test(lower) ||
+    EXPLICIT_NOTICE_QUERY_RE.test(lower) ||
+    INSTITUTIONAL_PLACEMENT_RE.test(lower)
+  ) {
+    return null;
+  }
+
+  // 1. Capability / Help (allow "Can you teach me programming?" as capability!)
+  if (CAPABILITY_RE.test(lower)) {
+    const asksProg = /\b(?:programming|coding)\b/i.test(lower);
+    const answer = asksProg
+      ? "Yes! I can help you learn programming, debug errors, trace algorithms, and understand core CS concepts with complete working examples (Java, Python, C/C++, JavaScript/TypeScript, SQL, and more).\n\nWhat language or topic would you like to start with?"
+      : "I'm here to help with both college information and general learning:\n\n" +
+        "• **Official RVRJC info:** Syllabi, regulations, academic calendars, notices, exam timetables, fees, calculators, and campus details.\n" +
+        "• **General learning:** Computer science, engineering, math, statistics, AI/ML, and science concepts.\n" +
+        "• **Programming & debugging:** Working code examples, explanations, and troubleshooting.\n" +
+        "• **Student support:** Study strategies and campus placement preparation.\n\n" +
+        "What would you like to try?";
+    return { intentClass: "CAPABILITY", answer, reason: "small_talk" };
+  }
+
+  // Do not swallow genuine educational questions preceded by a casual greeting (e.g. "Hey, explain recursion")
+  if (isGeneralEducationalContent(lower).matched) {
+    return null;
+  }
+
+  // 2. Greetings
+  if (GREETING_ONLY_RE.test(lower)) {
+    const isFormal =
+      /\b(good\s+(?:morning|afternoon|evening)|namaste|namaskaram|vanakkam|greetings)\b/i.test(
+        lower,
+      );
+    const isSimpleCasual =
+      /\b(buddy|bro|bruh|dude|mate|pal|yo+|sup|wassup|what'?s\s+up|howdy|macha|mama|bhayya|anna)\b/i.test(
+        lower,
+      );
+    const answer = isSimpleCasual
+      ? "Hey! 👋 How's it going? What are we learning or working on today?"
+      : isFormal
+        ? "Hello! 👋 I'm RIVA — your RVRJC college and learning assistant. What can I help you with today?"
+        : "Hey! 👋 I'm RIVA. You can ask me about RVRJC info (syllabi, regulations, notices, exams) or anything you're learning — coding, engineering, math, or placement prep. What's on your mind?";
+    return { intentClass: "GREETING", answer, reason: "small_talk" };
+  }
+
+  // 3. Thanks
+  if (THANKS_RE.test(lower)) {
+    return {
+      intentClass: "THANKS",
+      answer: "Anytime! Glad I could help. Let me know if you want to explore anything else.",
+      reason: "small_talk",
+    };
+  }
+
+  // 4. Goodbye
+  if (GOODBYE_RE.test(lower)) {
+    return {
+      intentClass: "GOODBYE",
+      answer: "See you later! All the best with your studies — drop back in anytime.",
+      reason: "small_talk",
+    };
+  }
+
+  // 5. Brief casual conversation
+  if (GENERAL_CONV_RE.test(lower)) {
+    let answer =
+      "I'm doing great and ready to help! What would you like to ask about or learn today?";
+    if (/\b(i'?m\s+(?:bored|tired|stressed|stuck|confused))\b/i.test(lower)) {
+      answer =
+        "Take a quick breather — I've got you. Tell me what you're stuck on (a tough concept, a bug, or finding an RVRJC syllabus/rule) and we'll break it down step by step.";
+    } else if (/\b(are\s+you\s+(?:a\s+)?(?:robot|human|ai|bot|chatgpt|gemini))\b/i.test(lower)) {
+      answer =
+        "I'm RIVA, an AI-powered assistant for R.V.R. & J.C. College of Engineering students. I use verified official records for college questions and Gemini for general learning, coding, and study help.";
+    } else if (/\b(nice\s+to\s+meet|pleased\s+to\s+meet|i'?m\s+new\s+here)\b/i.test(lower)) {
+      answer =
+        "Nice to meet you! Feel free to ask about RVRJC syllabi, regulations, notices, or any engineering, coding, or study topic.";
+    } else if (
+      /^(?:okay|ok|kk|got\s+it|understood|makes\s+sense|sounds\s+good|cool|nice|awesome|great|sweet|alright|no\s+worries|never\s+mind|nevermind|haha+|lol|hmm+|uh+|oh+)/i.test(
+        lower,
+      )
+    ) {
+      answer = "Sounds good! Let me know whenever you have a question.";
+    } else if (
+      /\b(can\s+i\s+ask|have\s+a\s+question|let'?s\s+chat|can\s+we\s+chat)\b/i.test(lower)
+    ) {
+      answer = "Of course — go ahead! College info or a learning/coding question, I'm ready.";
+    }
+    return { intentClass: "GENERAL_CONVERSATION", answer, reason: "small_talk" };
+  }
+
+  return null;
+}
+
+/**
+ * Classifies a student query into INSTITUTIONAL, GENERAL, MIXED, or conversational classes.
  * Conservative by design: any explicit college-specific reference stays on
  * deterministic institutional retrieval.
  */

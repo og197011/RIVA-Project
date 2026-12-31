@@ -88,7 +88,11 @@ import {
   type AiTokenUsage,
   type GroundedEvidence,
 } from "@/lib/riva-ai";
-import { classifyQueryRoute, type QueryRouteClass } from "@/lib/riva-query-router";
+import {
+  classifyQueryRoute,
+  detectConversationalFastPath,
+  type QueryRouteClass,
+} from "@/lib/riva-query-router";
 import {
   CALC_DISCLAIMER,
   REGULATION_SPECS,
@@ -297,44 +301,12 @@ function contextBoostFromActive(chunk: KbChunk, ctx: ActiveContext): number {
   return b;
 }
 
-function smallTalk(question: string): string | null {
-  const q = question
-    .toLowerCase()
-    .replace(/[^a-z\s']/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-
-  if (
-    /^(hi|hello|hey|namaste|hii|good morning|good evening|good afternoon)(\s+riva|\s+there|\s+bot)?$/.test(
-      q,
-    )
-  ) {
-    return (
-      "Namaste! I'm RIVA — the RVRJC Intelligent Virtual Assistant.\n\n" +
-      "I can help with:\n" +
-      '• Exact syllabus & lab PDFs — e.g. "R24 CS215 syllabus" or "R20 CS215 syllabus"\n' +
-      '• Syllabus unit headings & topics — e.g. "What are the Unit I topics in R24 CS215?"\n' +
-      '• Regulation rules & clauses — e.g. "Under R24 B.Tech, what is the minimum attendance and medical condonation?"\n' +
-      "• Academic calendars (Odd & Even) and Examination Time Tables\n" +
-      "• Regulation-aware calculators (SGPA, CGPA, %, CIE, Attendance)\n" +
-      '• Repository statistics — e.g. "How many PDFs are available in RIVA?"\n' +
-      "• Admissions, 2026-27 fees, results portal, hostel, library, placements, and campus directions"
-    );
-  }
-  if (/^(thanks|thank you|thankyou|ty)(\s+so\s+much|\s+riva)?$/.test(q)) {
-    return "Happy to help! Ask me anytime about RVRJC syllabi, regulations, calendars, notices, fees, or campus facilities.";
-  }
-  if (/^(bye|goodbye|see you)$/.test(q)) {
-    return "Bye! All the best with your studies at RVRJC.";
-  }
-  if (/^(who are you|what is riva|your name|what can you do|help)$/.test(q)) {
-    return (
-      "I'm RIVA (RVRJC Intelligent Virtual Assistant) for R.V.R. & J.C. College of Engineering (Autonomous), Chandramoulipuram, Chowdavaram, Guntur – 522 019.\n\n" +
-      "I retrieve strictly grounded answers and official documents using exact academic identifiers " +
-      "(Regulation + Subject Code + Document Type). I never substitute one regulation, subject code, theory/lab, or document type for another."
-    );
-  }
-  return null;
+function smallTalk(question: string): {
+  intentClass: "GREETING" | "CAPABILITY" | "THANKS" | "GOODBYE" | "GENERAL_CONVERSATION";
+  answer: string;
+  reason: string;
+} | null {
+  return detectConversationalFastPath(question);
 }
 
 function detectProgramme(text: string): string {
@@ -985,7 +957,7 @@ async function dispatchSingleTurn(
     };
   }
 
-  // Out-of-domain safe abstention
+  // Out-of-domain safe abstention (unsupported non-educational institutional request)
   if (parsed.intent === "out_of_domain" || resolution.kind === "out_of_domain") {
     return {
       payload: {
@@ -994,13 +966,11 @@ async function dispatchSingleTurn(
         status: "no_matching_document",
         query: question,
         answer:
-          "I couldn't find verified official RVRJC information matching that request — it appears outside RVRJC's institutional scope.\n\n" +
-          "I can help with RVRJC syllabi, regulations, academic calendars, exam timetables, notices, admissions, fees, results, hostel, library, and placements.",
+          "I can't check live or non-academic things like weather, live scores, stock prices, or showtimes.\n\n" +
+          "I can help with RVRJC official info (syllabi, regulations, calendars, notices, fees) or general learning, coding, math, and placement prep.",
         answerFound: false,
         documentMatched: false,
         mode: "rvrjc",
-        sourceLabel: "Official RVRJC Website",
-        sourceUrl: "https://rvrjcce.ac.in",
         reason: "out_of_domain_abstention",
         confidence: 0,
       },
@@ -2192,13 +2162,21 @@ async function dispatchSingleTurn(
       const safeSrc = safeExternalUrl(bestKb.c.sourceUrl);
       const safePdf = safeExternalUrl(bestKb.c.pdfUrl);
       const prov = buildKbProvenance(bestKb.c);
+      const kbAnswerFast = /(?:fee|hostel|mess|transport)/i.test(bestKb.c.id)
+        ? (() => {
+            const fy = question.match(/\b(20(?:2[89]|3\d|4\d))(?:\s*[-–/]\s*\d{2,4})?\b/);
+            return fy
+              ? `Note: Official ${fy[0]} fee figures are not yet published in the RIVA repository. Showing the latest verified information on file:\n\n${bestKb.c.answer}`
+              : bestKb.c.answer;
+          })()
+        : bestKb.c.answer;
       return {
         payload: {
           schemaVersion: "4.1.0",
           ok: true,
           status: "ready",
           query: question,
-          answer: bestKb.c.answer,
+          answer: kbAnswerFast,
           answerFound: true,
           documentMatched: true,
           mode: "rvrjc",
@@ -2661,13 +2639,20 @@ async function dispatchSingleTurn(
     const safeSrc = safeExternalUrl(best.c.sourceUrl);
     const safePdf = safeExternalUrl(best.c.pdfUrl);
     const prov = buildKbProvenance(best.c);
+    // Honest disclosure when a user asks about a future academic year fee beyond 2026-27
+    const futureYearM = /(?:fee|hostel|mess|transport)/i.test(best.c.id)
+      ? question.match(/\b(20(?:2[89]|3\d|4\d))(?:\s*[-–/]\s*\d{2,4})?\b/)
+      : null;
+    const kbAnswer = futureYearM
+      ? `Note: Official ${futureYearM[0]} fee figures are not yet published in the RIVA repository. Showing the latest verified information on file:\n\n${best.c.answer}`
+      : best.c.answer;
     return {
       payload: {
         schemaVersion: "4.1.0",
         ok: true,
         status: "ready",
         query: question,
-        answer: best.c.answer,
+        answer: kbAnswer,
         answerFound: true,
         documentMatched: true,
         mode: "rvrjc",
@@ -2854,26 +2839,37 @@ async function dispatchSingleTurn(
     };
   }
 
-  // Honest abstention
+  // Distinct honest abstention depending on whether the query asked for an institutional doc/code/year
+  const hasFutureYear = /\b(20(?:2[89]|3\d|4\d))\b/.test(question);
+  const looksLikeSpecificDocMiss =
+    reg.length > 0 ||
+    codes.length > 0 ||
+    /\b(syllabus|regulation|clause|pdf|circular|notice|calendar|timetable)\b/i.test(question);
+  const fallbackAnswer = hasFutureYear
+    ? "That future-year official RVRJC record isn't published in the RIVA repository yet, so I won't guess or invent it. Check the Notices tab or official RVRJC website for updates."
+    : looksLikeSpecificDocMiss
+      ? `I couldn't find a verified official RVRJC document matching "${question.slice(0, 120)}" in the repository. Double-check the regulation and subject code (e.g. "R24 CS221 syllabus"), or browse the Library/Syllabus tab.`
+      : "I'm not sure what you're looking for yet — I didn't find a matching official RVRJC record for that.\n\nYou can ask about RVRJC info (syllabi, regulations, exams, notices, fees) or any general learning, coding, engineering, math, or placement-prep topic.";
+  const fallbackReason = hasFutureYear
+    ? "unavailable_official_info"
+    : looksLikeSpecificDocMiss
+      ? "no_verified_match"
+      : "unsupported_institutional_request";
+
   return {
     payload: {
       schemaVersion: "4.1.0",
       ok: true,
       status: "no_matching_document",
       query: question,
-      answer:
-        "I couldn't find verified official RVRJC information matching that exact request in the RIVA repository.\n\n" +
-        "Tips:\n" +
-        '• For a syllabus or lab PDF, include Regulation + Subject Code + Document Type (e.g. "R24 CS215 syllabus" or "R20 CS215 syllabus").\n' +
-        '• For academic rules, include your regulation (e.g. "R24 B.Tech attendance rules").\n' +
-        '• For notices or exam timetables, try "latest examination notifications" or open the Notices tab.\n' +
-        '• For repository counts, ask "How many PDFs are available in RIVA?"',
+      answer: fallbackAnswer,
       answerFound: false,
       documentMatched: false,
       mode: "rvrjc",
-      sourceLabel: "Official RVRJC Website",
-      sourceUrl: "https://rvrjcce.ac.in",
-      reason: "no_verified_match",
+      ...(looksLikeSpecificDocMiss
+        ? { sourceLabel: "Official RVRJC Website", sourceUrl: "https://rvrjcce.ac.in" }
+        : {}),
+      reason: fallbackReason,
       confidence: 0,
     },
     entities: [],
@@ -3225,16 +3221,22 @@ export const Route = createFileRoute("/api/public/ask")({
           });
         }
 
-        // 5. Small talk
+        // 5. Conversational fast path (greetings, capabilities, thanks, goodbye, casual chat — 0 Gemini quota)
         const chit = smallTalk(question);
         if (chit) {
+          const convSuggestions = [
+            "R24 CS221 syllabus",
+            "Explain recursion simply",
+            "Write a Java prime check program",
+            "R24 B.Tech attendance rules",
+          ];
           const qRes = verifyResponseQuality({
             query: question,
-            answer: chit,
+            answer: chit.answer,
             answerFound: true,
             documentMatched: false,
             status: "ready",
-            reason: "small_talk",
+            reason: chit.reason,
             activeContext: recovered.state.activeContext,
           });
           return respond({
@@ -3242,17 +3244,27 @@ export const Route = createFileRoute("/api/public/ask")({
             ok: true,
             status: "ready",
             query: question,
-            answer: chit,
+            answer: chit.answer,
             answerFound: true,
             documentMatched: false,
             mode: "general",
-            reason: "small_talk",
+            reason: chit.reason,
+            suppressLinks: true,
             activeContext: recovered.state.activeContext,
             ...(rl.sessionId
               ? { contextEnvelope: buildSignedEnvelope(recovered.state, rl.sessionId) }
               : {}),
             qualityChecks: qRes.qualityChecks,
-            followUpSuggestions: qRes.followUpSuggestions,
+            followUpSuggestions:
+              chit.intentClass === "GOODBYE" || chit.intentClass === "THANKS"
+                ? []
+                : convSuggestions,
+            aiMeta: {
+              usedAi: false,
+              provider: "none",
+              queryClass: chit.intentClass,
+              fallbackReason: "conversational_fast_path",
+            },
           });
         }
 
@@ -3534,7 +3546,12 @@ export const Route = createFileRoute("/api/public/ask")({
         let aiMeta: AskAiMeta = {
           usedAi: false,
           provider: "none",
-          ...(routeDecision.queryClass === "MIXED" ? { queryClass: "MIXED" as const } : {}),
+          queryClass:
+            routeDecision.queryClass === "MIXED"
+              ? "MIXED"
+              : payload["status"] === "clarification_needed"
+                ? "CLARIFICATION_REQUIRED"
+                : "INSTITUTIONAL",
           fallbackReason: aiCfg.enabled ? "deterministic_institutional" : "provider_disabled",
         };
         let mixedReasonOverride: string | undefined;
