@@ -8,19 +8,21 @@ import { defineConfig } from "@lovable.dev/vite-tanstack-config";
 
 const previewBranch = process.env["BRANCH"] ?? "";
 const previewLabel =
-  previewBranch === "deployment.7"
-    ? "Deployment.7 — RIVA Final Repair.7"
-    : previewBranch === "deployment.6"
-      ? "Deployment.6 — RIVA Final Repair.6"
-      : previewBranch === "deployment.5"
-        ? "Deployment.5 — RIVA Final Repair.5"
-        : previewBranch === "deployment.4"
-          ? "Deployment.4 — RIVA Final Repair.4"
-          : previewBranch === "deployment.3"
-            ? "Deployment.3 — RIVA Final Repair.3"
-            : previewBranch === "deployment.2"
-              ? "Deployment.2 — RIVA Final Repair.2"
-              : "";
+  previewBranch === "ai-prototype"
+    ? "AI Prototype — Gemini 3.1 Flash Lite"
+    : previewBranch === "deployment.7"
+      ? "Deployment.7 — RIVA Final Repair.7"
+      : previewBranch === "deployment.6"
+        ? "Deployment.6 — RIVA Final Repair.6"
+        : previewBranch === "deployment.5"
+          ? "Deployment.5 — RIVA Final Repair.5"
+          : previewBranch === "deployment.4"
+            ? "Deployment.4 — RIVA Final Repair.4"
+            : previewBranch === "deployment.3"
+              ? "Deployment.3 — RIVA Final Repair.3"
+              : previewBranch === "deployment.2"
+                ? "Deployment.2 — RIVA Final Repair.2"
+                : "";
 
 export default defineConfig({
   vite: {

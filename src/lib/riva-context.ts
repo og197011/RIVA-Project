@@ -58,6 +58,7 @@ export type ContextDomain =
   | "institutional_info"
   | "calculator"
   | "stats"
+  | "general_educational"
   | "none";
 
 export type ActiveContext = {
@@ -76,6 +77,7 @@ export type ActiveContext = {
   academicYear: string;
   semesterType?: "Odd" | "Even" | undefined;
   studyYear: string;
+  generalTopic?: string | undefined;
   turnUpdated: number;
 };
 
@@ -1032,6 +1034,9 @@ function normalizeHydratedState(raw: unknown, sessionId: string): ConversationSt
       ? { semesterType: acRaw["semesterType"] }
       : {}),
     studyYear: typeof acRaw["studyYear"] === "string" ? acRaw["studyYear"].slice(0, 16) : "",
+    ...(typeof acRaw["generalTopic"] === "string" && acRaw["generalTopic"].trim()
+      ? { generalTopic: scrubPotentialPii(acRaw["generalTopic"]).slice(0, 80) }
+      : {}),
     turnUpdated: typeof acRaw["turnUpdated"] === "number" ? acRaw["turnUpdated"] : 0,
   };
 

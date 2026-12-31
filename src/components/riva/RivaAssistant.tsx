@@ -119,6 +119,16 @@ export type AssistantConflict = {
   resolutionPolicy: string;
 };
 
+export type AssistantAiMeta = {
+  usedAi: boolean;
+  provider: string;
+  model?: string | undefined;
+  queryClass?: "INSTITUTIONAL" | "GENERAL" | "MIXED" | undefined;
+  latencyMs?: number | undefined;
+  errorCode?: string | undefined;
+  fallbackReason?: string | undefined;
+};
+
 export type ChatMessage = {
   id: string;
   role: "user" | "assistant";
@@ -150,11 +160,14 @@ export type ChatMessage = {
   followUpSuggestions?: string[] | undefined;
   suppressLinks?: boolean | undefined;
   freshness?: AssistantFreshness | undefined;
+  aiMeta?: AssistantAiMeta | undefined;
   error?: boolean | undefined;
 };
 
 type MessageBlock =
-  { kind: "text"; content: string } | { kind: "table"; headers: string[]; rows: string[][] };
+  | { kind: "text"; content: string }
+  | { kind: "table"; headers: string[]; rows: string[][] }
+  | { kind: "code"; language: string; content: string };
 
 const QUICK_PROMPTS = [
   "R24 CS215 syllabus",
@@ -212,6 +225,20 @@ function parseMessageBlocks(text: string): MessageBlock[] {
 
   while (i < lines.length) {
     const line = lines[i] ?? "";
+    const fenceMatch = line.trim().match(/^```([a-zA-Z0-9_+#.-]*)\s*$/);
+    if (fenceMatch) {
+      flushText();
+      const language = (fenceMatch[1] ?? "").toLowerCase() || "code";
+      i += 1;
+      const codeLines: string[] = [];
+      while (i < lines.length && !/^```\s*$/.test((lines[i] ?? "").trim())) {
+        codeLines.push(lines[i] ?? "");
+        i += 1;
+      }
+      if (i < lines.length) i += 1; // skip closing fence
+      blocks.push({ kind: "code", language, content: codeLines.join("\n") });
+      continue;
+    }
     const next = lines[i + 1] ?? "";
     if (
       line.trim().startsWith("|") &&
@@ -266,7 +293,7 @@ function tablesToCsv(blocks: MessageBlock[]): string {
 }
 
 function renderInlineBold(text: string, keyPrefix: string) {
-  const parts = text.split(/(\*\*[^*]+\*\*)/g);
+  const parts = text.split(/(\*\*[^*]+\*\*|`[^`]+`)/g);
   return parts.map((part, idx) => {
     if (part.startsWith("**") && part.endsWith("**") && part.length > 4) {
       return (
@@ -275,8 +302,58 @@ function renderInlineBold(text: string, keyPrefix: string) {
         </strong>
       );
     }
+    if (part.startsWith("`") && part.endsWith("`") && part.length > 2) {
+      return (
+        <code
+          key={`${keyPrefix}-c-${idx}`}
+          className="rounded bg-slate-200/80 px-1 py-0.5 font-mono text-[11.5px] text-[#0d2a5c]"
+        >
+          {part.slice(1, -1)}
+        </code>
+      );
+    }
     return <span key={`${keyPrefix}-s-${idx}`}>{part}</span>;
   });
+}
+
+function CodeBlock({ language, content }: { language: string; content: string }) {
+  const [copied, setCopied] = useState(false);
+  const handleCopy = async () => {
+    try {
+      await navigator.clipboard.writeText(content);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
+    } catch {
+      setCopied(false);
+    }
+  };
+  return (
+    <div className="my-2 max-w-full overflow-hidden rounded-lg border border-slate-700 bg-slate-900 text-slate-100">
+      <div className="flex items-center justify-between border-b border-slate-700 bg-slate-800 px-2.5 py-1 text-[10.5px]">
+        <span className="font-mono font-semibold uppercase tracking-wide text-slate-300">
+          {language}
+        </span>
+        <button
+          type="button"
+          onClick={() => void handleCopy()}
+          className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-semibold text-slate-200 transition hover:bg-slate-700"
+        >
+          {copied ? (
+            <>
+              <Check className="h-3 w-3 text-emerald-400" /> Copied
+            </>
+          ) : (
+            <>
+              <Copy className="h-3 w-3" /> Copy
+            </>
+          )}
+        </button>
+      </div>
+      <pre className="overflow-x-auto p-2.5 font-mono text-[11.5px] leading-relaxed whitespace-pre">
+        <code>{content}</code>
+      </pre>
+    </div>
+  );
 }
 
 function renderFormattedTextBlock(content: string, keyPrefix: string) {
@@ -284,6 +361,10 @@ function renderFormattedTextBlock(content: string, keyPrefix: string) {
   const hasRichStructure = lines.some(
     (l) =>
       /\*\*[^*]+\*\*/.test(l) ||
+      /`[^`]+`/.test(l) ||
+      /^#{1,4}\s+/.test(l.trim()) ||
+      /^---+$/.test(l.trim()) ||
+      /^\d+\.\s+/.test(l.trim()) ||
       /^UNIT\s+(?:I|II|III|IV|V|VI)$/i.test(l.trim()) ||
       /^\s{2,}[-•]\s+/.test(l),
   );
@@ -295,6 +376,20 @@ function renderFormattedTextBlock(content: string, keyPrefix: string) {
       {lines.map((line, li) => {
         const trimmed = line.trim();
         if (!trimmed) return <div key={`${keyPrefix}-sp-${li}`} className="h-1" />;
+        if (/^---+$/.test(trimmed)) {
+          return <hr key={`${keyPrefix}-hr-${li}`} className="my-2 border-slate-300" />;
+        }
+        if (/^#{1,4}\s+/.test(trimmed)) {
+          const heading = trimmed.replace(/^#{1,4}\s+/, "").trim();
+          return (
+            <div
+              key={`${keyPrefix}-mdh-${li}`}
+              className="pt-1 text-[13px] font-bold text-[#0d2a5c]"
+            >
+              {renderInlineBold(heading, `${keyPrefix}-mdhi-${li}`)}
+            </div>
+          );
+        }
         if (/^UNIT\s+(?:I|II|III|IV|V|VI)$/i.test(trimmed)) {
           return (
             <div
@@ -317,8 +412,8 @@ function renderFormattedTextBlock(content: string, keyPrefix: string) {
             </div>
           );
         }
-        if (/^[-•]\s+/.test(trimmed)) {
-          const item = trimmed.replace(/^[-•]\s+/, "").trim();
+        if (/^[-•*]\s+/.test(trimmed)) {
+          const item = trimmed.replace(/^[-•*]\s+/, "").trim();
           return (
             <div
               key={`${keyPrefix}-l-${li}`}
@@ -326,6 +421,18 @@ function renderFormattedTextBlock(content: string, keyPrefix: string) {
             >
               <span className="mt-[6px] h-1.5 w-1.5 shrink-0 rounded-full bg-[#0d2a5c]" />
               <span>{renderInlineBold(item, `${keyPrefix}-li-${li}`)}</span>
+            </div>
+          );
+        }
+        const numMatch = trimmed.match(/^(\d+)\.\s+(.*)$/);
+        if (numMatch) {
+          return (
+            <div
+              key={`${keyPrefix}-num-${li}`}
+              className="flex items-start gap-1.5 pl-2 text-[12.5px]"
+            >
+              <span className="shrink-0 font-bold text-[#0d2a5c]">{numMatch[1]}.</span>
+              <span>{renderInlineBold(numMatch[2] ?? "", `${keyPrefix}-numi-${li}`)}</span>
             </div>
           );
         }
@@ -354,6 +461,9 @@ function renderBlocks(blocks: MessageBlock[]) {
           {renderFormattedTextBlock(b.content, `t-${bi}`)}
         </div>
       );
+    }
+    if (b.kind === "code") {
+      return <CodeBlock key={`code-${bi}`} language={b.language} content={b.content} />;
     }
     return (
       <div
@@ -421,7 +531,7 @@ function AssistantMessageBody({
       const blk = blocks[idx];
       if (!blk) break;
       const blkLen =
-        blk.kind === "text"
+        blk.kind === "text" || blk.kind === "code"
           ? blk.content.length
           : blk.headers.join(" ").length + blk.rows.reduce((s, r) => s + r.join(" ").length, 0);
       if (keep >= 2 && (keep >= 3 || charBudget + blkLen > 850)) break;
@@ -677,6 +787,9 @@ export function RivaAssistant({
           ...(data["suppressLinks"] === true ? { suppressLinks: true } : {}),
           ...(data["freshness"] && typeof data["freshness"] === "object"
             ? { freshness: data["freshness"] as AssistantFreshness }
+            : {}),
+          ...(data["aiMeta"] && typeof data["aiMeta"] === "object"
+            ? { aiMeta: data["aiMeta"] as AssistantAiMeta }
             : {}),
         };
         setMessages((prev) => [...prev, botMsg]);
@@ -1142,7 +1255,8 @@ export function RivaAssistant({
               m.reason === "mini_academic_ltp" ||
               m.reason === "mini_academic_ltp_tuple" ||
               m.reason === "small_talk" ||
-              m.reason === "conversation_reset";
+              m.reason === "conversation_reset" ||
+              Boolean(m.reason?.startsWith("general_educational"));
             const questionForMsg =
               m.questionText ??
               (msgIdx > 0 && messages[msgIdx - 1]?.role === "user"
@@ -1394,6 +1508,27 @@ export function RivaAssistant({
                         {m.freshness?.kbVersion && (
                           <span className="rounded bg-slate-100 px-1.5 py-0.5 text-slate-600">
                             {m.freshness.kbVersion}
+                          </span>
+                        )}
+                      </div>
+                    )}
+
+                    {m.aiMeta?.usedAi && (
+                      <div className="flex flex-wrap gap-1 text-[10px] font-bold">
+                        <span
+                          className={`rounded px-1.5 py-0.5 ${
+                            m.aiMeta.queryClass === "MIXED"
+                              ? "bg-indigo-50 text-indigo-900 ring-1 ring-indigo-200"
+                              : "bg-sky-50 text-sky-900 ring-1 ring-sky-200"
+                          }`}
+                        >
+                          {m.aiMeta.queryClass === "MIXED"
+                            ? "Official Record + AI Explanation"
+                            : "AI Educational Answer · Not Official RVRJC Record"}
+                        </span>
+                        {m.aiMeta.model && (
+                          <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-slate-600">
+                            {m.aiMeta.model}
                           </span>
                         )}
                       </div>

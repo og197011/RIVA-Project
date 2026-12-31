@@ -798,7 +798,11 @@ export function validateAndRepairResponse(input: ValidateRepairInput): ValidateR
   const provenance = input.provenance ?? [];
 
   // Do NOT distort clarification prompts or honest unavailable/error replies into empty tables/lists
+  const isGeneralOrMixedAi =
+    input.reason.startsWith("general_educational") || input.reason.startsWith("mixed_grounded_");
+
   const isPassThroughStatus =
+    isGeneralOrMixedAi ||
     input.status === "clarification_needed" ||
     input.status === "no_matching_document" ||
     input.status === "ambiguous" ||
@@ -952,11 +956,14 @@ export function validateAndRepairResponse(input: ValidateRepairInput): ValidateR
     duplicatesRemoved += dedupeRes.removed;
   }
 
+  const isGeneralOnly = input.reason.startsWith("general_educational");
+  const effectiveSuppressLinks = isGeneralOnly ? true : contract.suppressLinks;
+
   // 9. URL safety & deduplication checks
-  const cleanSourceUrl = contract.suppressLinks
+  const cleanSourceUrl = effectiveSuppressLinks
     ? undefined
     : safeExternalUrl(input.sourceUrl) || undefined;
-  const cleanPdfUrl = contract.suppressLinks
+  const cleanPdfUrl = effectiveSuppressLinks
     ? undefined
     : safeExternalUrl(input.pdfUrl) || undefined;
   const seenProv = new Set<string>();
@@ -1008,16 +1015,18 @@ export function validateAndRepairResponse(input: ValidateRepairInput): ValidateR
   }
 
   const emittedUrls = extractUrlsFromText(text);
-  const linksRelevantAndSafe = emittedUrls.every(
-    (u) => !/GRC%20Policy\.pdf/i.test(u) && Boolean(safeExternalUrl(u)),
-  );
+  // For general educational answers, allow code examples containing localhost/example.com URLs
+  // without breaking institutional URL validation on verified official links.
+  const linksRelevantAndSafe = isGeneralOnly
+    ? emittedUrls.every((u) => !/GRC%20Policy\.pdf/i.test(u) && !/^javascript:/i.test(u))
+    : emittedUrls.every((u) => !/GRC%20Policy\.pdf/i.test(u) && Boolean(safeExternalUrl(u)));
   if (!linksRelevantAndSafe) issues.push("unsafe_url_detected");
 
   const contractSatisfied = excludedFieldsAbsent && itemCountMatched && linksRelevantAndSafe;
 
   return {
     answer: text,
-    suppressLinks: contract.suppressLinks,
+    suppressLinks: effectiveSuppressLinks,
     ...(cleanSourceUrl ? { sourceUrl: cleanSourceUrl } : {}),
     ...(cleanPdfUrl ? { pdfUrl: cleanPdfUrl } : {}),
     ...(cleanProv.length > 0 ? { provenance: cleanProv } : {}),

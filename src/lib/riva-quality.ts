@@ -388,6 +388,10 @@ export function generateFollowUpSuggestions(
     ];
   }
 
+  if (domain === "general_educational") {
+    return ["Give a simple example", "Explain step by step", "Summarize in 3 key points"];
+  }
+
   if (intent === "catalogue_stats") {
     return [
       "PDFs grouped by regulation",
@@ -467,12 +471,14 @@ export function verifyResponseQuality(opts: QualityVerifyOptions): QualityVerify
     }
   }
 
+  const isGeneralEducational = opts.reason.startsWith("general_educational");
   const hasCitations =
+    isGeneralEducational ||
     !opts.documentMatched ||
     (Array.isArray(opts.provenance) && opts.provenance.length > 0) ||
     Boolean(opts.sourceUrl || opts.pdfUrl || opts.source?.id);
 
-  const aiGrounded = opts.aiMeta?.usedAi ? true : true;
+  const aiGrounded = opts.aiMeta?.usedAi && !isGeneralEducational ? identityVerified : true;
 
   const qualityChecks: AskQualityChecks = {
     identityVerified,

@@ -77,7 +77,18 @@ import {
   type SourceConflict,
   type SourceProvenance,
 } from "@/lib/riva-knowledge";
-import { runControlledAiSynthesis, type AiProviderId, type GroundedEvidence } from "@/lib/riva-ai";
+import {
+  getAiConfig,
+  runControlledAiSynthesis,
+  runGeneralEducationalAnswer,
+  runMixedGroundedExplanation,
+  type AiChatMessage,
+  type AiErrorCode,
+  type AiProviderId,
+  type AiTokenUsage,
+  type GroundedEvidence,
+} from "@/lib/riva-ai";
+import { classifyQueryRoute, type QueryRouteClass } from "@/lib/riva-query-router";
 import {
   CALC_DISCLAIMER,
   REGULATION_SPECS,
@@ -130,7 +141,12 @@ export type AskRequestBody = {
 export type AskAiMeta = {
   usedAi: boolean;
   provider: AiProviderId;
+  model?: string | undefined;
+  queryClass?: QueryRouteClass | undefined;
+  latencyMs?: number | undefined;
+  errorCode?: AiErrorCode | undefined;
   fallbackReason?: string | undefined;
+  usage?: AiTokenUsage | undefined;
 };
 
 export type AskFreshnessMeta = {
@@ -2893,6 +2909,100 @@ function dedupeConflicts(list: SourceConflict[]): SourceConflict[] {
   return out;
 }
 
+function buildGeneralAiHistory(history: TurnMsg[]): AiChatMessage[] {
+  const cleaned: AiChatMessage[] = [];
+  for (const turn of history.slice(-8)) {
+    const txt = String(turn.text ?? "").trim();
+    if (!txt) continue;
+    if (
+      turn.role === "assistant" &&
+      /^(?:Conversation context has been reset|Namaste! I'm RIVA|Happy to help!|Bye!|I couldn't reach the AI educational assistant|General AI educational answering is not currently enabled)/i.test(
+        txt,
+      )
+    ) {
+      continue;
+    }
+    cleaned.push({ role: turn.role, content: txt.slice(0, 1400) });
+  }
+  return cleaned;
+}
+
+function isStrictDeterministicProjection(contract: AnswerContract): boolean {
+  if (contract.suppressExplanation) return true;
+  if (
+    contract.outputFormat === "links_only" ||
+    contract.outputFormat === "names_only" ||
+    contract.outputFormat === "dates_only" ||
+    contract.outputFormat === "metadata_only"
+  ) {
+    return true;
+  }
+  if (contract.syllabusMode === "headings_only" || contract.syllabusMode === "subtopics_only") {
+    return true;
+  }
+  if (contract.outputFormat === "table" && contract.excludedFields.length > 0) {
+    return true;
+  }
+  return false;
+}
+
+function shouldRunInstitutionalAiSynthesis(): boolean {
+  if (typeof process === "undefined" || !process.env) return false;
+  return process.env["RIVA_AI_INSTITUTIONAL_SYNTHESIS"] === "true";
+}
+
+function inferGeneralFollowupStateIfStateless(
+  recoveredSource: "envelope" | "history" | "fresh" | "reset",
+  state: ConversationState,
+  history: TurnMsg[],
+  question: string,
+): ConversationState {
+  if (
+    recoveredSource !== "history" ||
+    state.activeContext.domain !== "none" ||
+    history.length === 0
+  ) {
+    return state;
+  }
+  for (let i = history.length - 1; i >= 0; i--) {
+    const t = history[i];
+    if (!t || t.role !== "user") continue;
+    if (t.text.trim().toLowerCase() === question.trim().toLowerCase()) continue;
+    const prevParsed = parseStructuredIntent(t.text);
+    const prevRoute = classifyQueryRoute(t.text, prevParsed, createEmptyActiveContextLike(0));
+    if (prevRoute.queryClass === "GENERAL") {
+      return {
+        ...state,
+        activeContext: {
+          ...state.activeContext,
+          domain: "general_educational",
+          ...(prevRoute.generalTopicHint ? { generalTopic: prevRoute.generalTopicHint } : {}),
+        },
+      };
+    }
+    break;
+  }
+  return state;
+}
+
+function createEmptyActiveContextLike(turnUpdated: number): ActiveContext {
+  return {
+    domain: "none",
+    regulation: "",
+    programme: "",
+    department: "",
+    semesterScope: "both",
+    subjectCode: "",
+    subjectTitle: "",
+    lastUnit: "",
+    explainedUnits: [],
+    lastClause: "",
+    academicYear: "",
+    studyYear: "",
+    turnUpdated,
+  };
+}
+
 export const Route = createFileRoute("/api/public/ask")({
   server: {
     handlers: {
@@ -3146,12 +3256,138 @@ export const Route = createFileRoute("/api/public/ask")({
           });
         }
 
-        // 6. R1 Turn Context Resolution
+        // 6. R1 Turn Context Resolution + Three-Way Query Router (INSTITUTIONAL | GENERAL | MIXED)
+        const baseState = inferGeneralFollowupStateIfStateless(
+          recovered.source,
+          recovered.state,
+          history,
+          question,
+        );
         const parsed = parseStructuredIntent(question);
-        const resolution = resolveTurnContext(recovered.state, question, parsed);
+        const resolution = resolveTurnContext(baseState, question, parsed);
+        const routeDecision = classifyQueryRoute(
+          question,
+          parsed,
+          baseState.activeContext,
+          resolution,
+        );
 
-        // 7. R5 Compound Multi-Part Question Dispatch (only for distinct independent intents)
+        // 6b. GENERAL Educational Path (Gemini Model Gateway — NEVER alters or fabricates official RVRJC records)
+        if (routeDecision.queryClass === "GENERAL") {
+          const aiHistory = buildGeneralAiHistory(
+            history.filter(
+              (h) =>
+                !(
+                  h.role === "user" && h.text.trim().toLowerCase() === question.trim().toLowerCase()
+                ),
+            ),
+          );
+          const eduRes = await runGeneralEducationalAnswer({
+            question,
+            history: aiHistory,
+            topicHint: routeDecision.generalTopicHint,
+          });
+          const aiMeta: AskAiMeta = {
+            usedAi: eduRes.usedAi,
+            provider: eduRes.provider,
+            queryClass: "GENERAL",
+            ...(eduRes.model ? { model: eduRes.model } : {}),
+            latencyMs: eduRes.latencyMs,
+            ...(eduRes.errorCode !== "none" ? { errorCode: eduRes.errorCode } : {}),
+            ...(eduRes.fallbackReason ? { fallbackReason: eduRes.fallbackReason } : {}),
+            ...(eduRes.usage ? { usage: eduRes.usage } : {}),
+          };
+
+          const generalReason = eduRes.ok
+            ? "general_educational_ai_answered"
+            : "general_educational_ai_unavailable";
+          const generalStatus = eduRes.ok ? "ready" : "no_matching_document";
+          const generalResolution: TurnResolution = {
+            ...resolution,
+            effectiveContext: {
+              ...createEmptyActiveContextLike(baseState.turnCount + 1),
+              domain: "general_educational",
+              ...(routeDecision.generalTopicHint
+                ? { generalTopic: routeDecision.generalTopicHint }
+                : {}),
+            },
+            resolvedRegulation: "",
+            resolvedProgramme: "",
+            resolvedDepartment: "",
+            resolvedCodes: [],
+            topicSwitched: baseState.activeContext.domain !== "general_educational",
+            preserveActiveContext: false,
+            forceSemesterFollowup: false,
+          };
+
+          const nextState = commitTurnToState(baseState, {
+            question,
+            resolution: generalResolution,
+            answer: eduRes.text,
+            answerFound: eduRes.ok,
+            documentMatched: false,
+            status: generalStatus,
+            reason: generalReason,
+            pendingClarification: null,
+          });
+
+          const contract = buildAnswerContract(question, parsed, {});
+          const repaired = validateAndRepairResponse({
+            question,
+            contract,
+            answer: eduRes.text,
+            answerFound: eduRes.ok,
+            documentMatched: false,
+            status: generalStatus,
+            reason: generalReason,
+            activeContext: nextState.activeContext,
+          });
+          const nluMeta: AskNluMeta = {
+            confidenceLevel: parsed.nluConfidence ?? "high",
+            confidenceScore: parsed.nluScore ?? 0.98,
+            tenglishDetected: Boolean(parsed.tenglishDetected),
+            editsCount: parsed.nluEdits?.length ?? 0,
+          };
+          const qRes = verifyResponseQuality({
+            query: question,
+            answer: repaired.answer,
+            answerFound: eduRes.ok,
+            documentMatched: false,
+            status: generalStatus,
+            reason: generalReason,
+            activeContext: nextState.activeContext,
+            aiMeta,
+            intent: parsed.intent,
+          });
+
+          return respond({
+            schemaVersion: "4.1.0",
+            ok: true,
+            status: generalStatus,
+            query: question,
+            answer: repaired.answer,
+            answerFound: eduRes.ok,
+            documentMatched: false,
+            mode: "general",
+            reason: generalReason,
+            confidence: eduRes.ok ? 0.9 : 0,
+            activeContext: nextState.activeContext,
+            ...(rl.sessionId
+              ? { contextEnvelope: buildSignedEnvelope(nextState, rl.sessionId) }
+              : {}),
+            followUpSuggestions: eduRes.ok ? qRes.followUpSuggestions : [],
+            qualityChecks: qRes.qualityChecks,
+            contract,
+            validationChecks: repaired.validationChecks,
+            suppressLinks: true,
+            nluMeta,
+            aiMeta,
+          });
+        }
+
+        // 7. R5 Compound Multi-Part Question Dispatch (only for distinct independent institutional intents)
         const canCheckCompound =
+          routeDecision.queryClass === "INSTITUTIONAL" &&
           !isCorpusWideSyllabusQuery(normalizeStudentQuery(question).normalized) &&
           resolution.kind !== "reset" &&
           resolution.kind !== "out_of_domain" &&
@@ -3272,18 +3508,110 @@ export const Route = createFileRoute("/api/public/ask")({
           });
         }
 
-        // 8. Standard Single-Turn Dispatch
+        // 8. Standard Single-Turn Deterministic Institutional Dispatch
+        //    (Also runs FIRST for MIXED queries so official data is always retrieved before Gemini.)
         const outcome = await dispatchSingleTurn(request, question, history, resolution);
         const payload = outcome.payload;
         let finalAnswer = String(payload["answer"] ?? "");
 
-        // 9. R3 Controlled AI Synthesis + Grounding Gate (default "none" -> zero-overhead deterministic)
+        const preContract = buildAnswerContract(question, parsed, {
+          regulation: resolution.resolvedRegulation,
+          programme: resolution.resolvedProgramme,
+          department: resolution.resolvedDepartment,
+          ...(resolution.resolvedSemesterNumber !== undefined
+            ? { semester: resolution.resolvedSemesterNumber }
+            : {}),
+          subjectCodes: resolution.resolvedCodes.map((c) => c.raw),
+        });
+
+        // 9. Controlled AI Layer:
+        //    - MIXED: Retrieve official record FIRST; if verified & found, append clearly separated
+        //      Gemini educational commentary while preserving the official text verbatim.
+        //      If retrieval failed, NEVER ask Gemini to guess college-specific info.
+        //    - INSTITUTIONAL: Strictly deterministic by default (Deployment.7 protection).
+        //      Optional rewrite runs ONLY when RIVA_AI_INSTITUTIONAL_SYNTHESIS === "true".
+        const aiCfg = getAiConfig();
         let aiMeta: AskAiMeta = {
           usedAi: false,
           provider: "none",
-          fallbackReason: "provider_disabled",
+          ...(routeDecision.queryClass === "MIXED" ? { queryClass: "MIXED" as const } : {}),
+          fallbackReason: aiCfg.enabled ? "deterministic_institutional" : "provider_disabled",
         };
-        if (outcome.allowAiSynthesis && outcome.aiEvidence && outcome.aiEvidence.length > 0) {
+        let mixedReasonOverride: string | undefined;
+
+        if (routeDecision.queryClass === "MIXED") {
+          const retrievalSucceeded =
+            Boolean(payload["answerFound"]) &&
+            payload["status"] !== "clarification_needed" &&
+            payload["status"] !== "no_matching_document";
+
+          if (!retrievalSucceeded) {
+            aiMeta = {
+              usedAi: false,
+              provider: aiCfg.provider,
+              queryClass: "MIXED",
+              ...(aiCfg.model ? { model: aiCfg.model } : {}),
+              fallbackReason: "institutional_retrieval_failed_no_ai_guess",
+            };
+          } else if (isStrictDeterministicProjection(preContract) || routeDecision.skipAiOverlay) {
+            aiMeta = {
+              usedAi: false,
+              provider: aiCfg.provider,
+              queryClass: "MIXED",
+              ...(aiCfg.model ? { model: aiCfg.model } : {}),
+              fallbackReason: "format_projection_preserved",
+            };
+          } else if (!aiCfg.enabled) {
+            aiMeta = {
+              usedAi: false,
+              provider: aiCfg.provider,
+              queryClass: "MIXED",
+              fallbackReason: aiCfg.provider === "none" ? "provider_disabled" : "missing_api_key",
+            };
+          } else {
+            const mixedEvidence: GroundedEvidence[] =
+              outcome.aiEvidence && outcome.aiEvidence.length > 0
+                ? outcome.aiEvidence
+                : outcome.provenance.map((p) => ({
+                    sourceId: p.sourceId,
+                    title: p.title,
+                    text: finalAnswer.slice(0, 1200),
+                    regulation: p.identity.regulation,
+                    programme: p.identity.programme,
+                    department: p.identity.department,
+                    subjectCode: p.identity.subjectCode,
+                    clauseRef: p.clauseRef,
+                    pageRef: p.pageRef,
+                    url: p.pdfUrl ?? p.sourcePage,
+                  }));
+
+            const mixedRes = await runMixedGroundedExplanation({
+              question,
+              officialText: finalAnswer,
+              evidence: mixedEvidence,
+            });
+            finalAnswer = mixedRes.text;
+            payload["answer"] = finalAnswer;
+            aiMeta = {
+              usedAi: mixedRes.usedAi,
+              provider: mixedRes.provider,
+              queryClass: "MIXED",
+              ...(mixedRes.model ? { model: mixedRes.model } : {}),
+              latencyMs: mixedRes.latencyMs,
+              ...(mixedRes.errorCode !== "none" ? { errorCode: mixedRes.errorCode } : {}),
+              ...(mixedRes.fallbackReason ? { fallbackReason: mixedRes.fallbackReason } : {}),
+              ...(mixedRes.usage ? { usage: mixedRes.usage } : {}),
+            };
+            if (mixedRes.usedAi) {
+              mixedReasonOverride = `mixed_grounded_ai_explanation:${String(payload["reason"] ?? "")}`;
+            }
+          }
+        } else if (
+          shouldRunInstitutionalAiSynthesis() &&
+          outcome.allowAiSynthesis &&
+          outcome.aiEvidence &&
+          outcome.aiEvidence.length > 0
+        ) {
           const synth = await runControlledAiSynthesis({
             question,
             deterministicDraft: finalAnswer,
@@ -3293,7 +3621,12 @@ export const Route = createFileRoute("/api/public/ask")({
           aiMeta = {
             usedAi: synth.usedAi,
             provider: synth.provider,
+            queryClass: "INSTITUTIONAL",
+            ...(synth.model ? { model: synth.model } : {}),
+            ...(synth.latencyMs !== undefined ? { latencyMs: synth.latencyMs } : {}),
+            ...(synth.errorCode ? { errorCode: synth.errorCode } : {}),
             ...(synth.fallbackReason ? { fallbackReason: synth.fallbackReason } : {}),
+            ...(synth.usage ? { usage: synth.usage } : {}),
           };
           payload["answer"] = finalAnswer;
         }
@@ -3314,7 +3647,7 @@ export const Route = createFileRoute("/api/public/ask")({
               })
             : undefined;
 
-        const nextState = commitTurnToState(recovered.state, {
+        const nextState = commitTurnToState(baseState, {
           question,
           resolution,
           answer: finalAnswer,
@@ -3339,15 +3672,8 @@ export const Route = createFileRoute("/api/public/ask")({
         const datasetVerifiedDate = statsForFresh?.generated_at_utc
           ? statsForFresh.generated_at_utc.slice(0, 10)
           : undefined;
-        const contract = buildAnswerContract(question, parsed, {
-          regulation: resolution.resolvedRegulation,
-          programme: resolution.resolvedProgramme,
-          department: resolution.resolvedDepartment,
-          ...(resolution.resolvedSemesterNumber !== undefined
-            ? { semester: resolution.resolvedSemesterNumber }
-            : {}),
-          subjectCodes: resolution.resolvedCodes.map((c) => c.raw),
-        });
+        const contract = preContract;
+        const repairReason = mixedReasonOverride ?? String(payload["reason"] ?? "");
         const repaired = validateAndRepairResponse({
           question,
           contract,
@@ -3355,7 +3681,7 @@ export const Route = createFileRoute("/api/public/ask")({
           answerFound: Boolean(payload["answerFound"]),
           documentMatched: Boolean(payload["documentMatched"]),
           status: String(payload["status"] ?? ""),
-          reason: String(payload["reason"] ?? ""),
+          reason: repairReason,
           sourceUrl: typeof payload["sourceUrl"] === "string" ? payload["sourceUrl"] : undefined,
           pdfUrl: typeof payload["pdfUrl"] === "string" ? payload["pdfUrl"] : undefined,
           provenance: outcome.provenance,
