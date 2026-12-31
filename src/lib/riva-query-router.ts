@@ -405,13 +405,16 @@ export function classifyQueryRoute(
     };
   }
 
-  // 1. Preserve strict institutional utility intents (guarded against fuzzy/educational collisions)
+  // 1. Preserve strict institutional utility intents (guarded against fuzzy/educational collisions,
+  //    e.g. "Write a Python function ... print results" must NOT trigger navigation_results_portal).
+  const hasStrongInstOverride = hasExplicitReg || hasExplicitCode || hasInstAnchor;
   if (
-    parsed.intent === "catalogue_stats" ||
-    parsed.intent === "navigation_help" ||
-    parsed.intent === "academic_calendar_query" ||
-    parsed.intent === "exam_timetable_query" ||
-    parsed.intent === "semester_catalogue" ||
+    (parsed.intent === "catalogue_stats" && (!eduMatchRaw.matched || hasStrongInstOverride)) ||
+    (parsed.intent === "navigation_help" && (!eduMatchRaw.matched || hasStrongInstOverride)) ||
+    (parsed.intent === "academic_calendar_query" &&
+      (!eduMatchRaw.matched || hasStrongInstOverride)) ||
+    (parsed.intent === "exam_timetable_query" && (!eduMatchRaw.matched || hasStrongInstOverride)) ||
+    (parsed.intent === "semester_catalogue" && (!eduMatchRaw.matched || hasStrongInstOverride)) ||
     (parsed.intent === "mini_academic_qa" &&
       RAW_MINI_ACADEMIC_CUE_RE.test(rawLower) &&
       !eduMatchRaw.matched) ||
