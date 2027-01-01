@@ -12,6 +12,7 @@ import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as ApiPublicAskRouteImport } from './routes/api/public/ask'
 import { Route as ApiPublicDocumentsRouteImport } from './routes/api/public/documents'
+import { Route as ApiPublicFacultyRouteImport } from './routes/api/public/faculty'
 import { Route as ApiPublicNoticesRouteImport } from './routes/api/public/notices'
 import { Route as ApiPublicPdfPreviewRouteImport } from './routes/api/public/pdf-preview'
 import { Route as ApiPublicStatsRouteImport } from './routes/api/public/stats'
@@ -29,6 +30,11 @@ const ApiPublicAskRoute = ApiPublicAskRouteImport.update({
 const ApiPublicDocumentsRoute = ApiPublicDocumentsRouteImport.update({
   id: '/api/public/documents',
   path: '/api/public/documents',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiPublicFacultyRoute = ApiPublicFacultyRouteImport.update({
+  id: '/api/public/faculty',
+  path: '/api/public/faculty',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ApiPublicNoticesRoute = ApiPublicNoticesRouteImport.update({
@@ -51,6 +57,7 @@ export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/api/public/ask': typeof ApiPublicAskRoute
   '/api/public/documents': typeof ApiPublicDocumentsRoute
+  '/api/public/faculty': typeof ApiPublicFacultyRoute
   '/api/public/notices': typeof ApiPublicNoticesRoute
   '/api/public/pdf-preview': typeof ApiPublicPdfPreviewRoute
   '/api/public/stats': typeof ApiPublicStatsRoute
@@ -59,6 +66,7 @@ export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/api/public/ask': typeof ApiPublicAskRoute
   '/api/public/documents': typeof ApiPublicDocumentsRoute
+  '/api/public/faculty': typeof ApiPublicFacultyRoute
   '/api/public/notices': typeof ApiPublicNoticesRoute
   '/api/public/pdf-preview': typeof ApiPublicPdfPreviewRoute
   '/api/public/stats': typeof ApiPublicStatsRoute
@@ -68,6 +76,7 @@ export interface FileRoutesById {
   '/': typeof IndexRoute
   '/api/public/ask': typeof ApiPublicAskRoute
   '/api/public/documents': typeof ApiPublicDocumentsRoute
+  '/api/public/faculty': typeof ApiPublicFacultyRoute
   '/api/public/notices': typeof ApiPublicNoticesRoute
   '/api/public/pdf-preview': typeof ApiPublicPdfPreviewRoute
   '/api/public/stats': typeof ApiPublicStatsRoute
@@ -78,6 +87,7 @@ export interface FileRouteTypes {
     | '/'
     | '/api/public/ask'
     | '/api/public/documents'
+    | '/api/public/faculty'
     | '/api/public/notices'
     | '/api/public/pdf-preview'
     | '/api/public/stats'
@@ -86,6 +96,7 @@ export interface FileRouteTypes {
     | '/'
     | '/api/public/ask'
     | '/api/public/documents'
+    | '/api/public/faculty'
     | '/api/public/notices'
     | '/api/public/pdf-preview'
     | '/api/public/stats'
@@ -94,6 +105,7 @@ export interface FileRouteTypes {
     | '/'
     | '/api/public/ask'
     | '/api/public/documents'
+    | '/api/public/faculty'
     | '/api/public/notices'
     | '/api/public/pdf-preview'
     | '/api/public/stats'
@@ -103,6 +115,7 @@ export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   ApiPublicAskRoute: typeof ApiPublicAskRoute
   ApiPublicDocumentsRoute: typeof ApiPublicDocumentsRoute
+  ApiPublicFacultyRoute: typeof ApiPublicFacultyRoute
   ApiPublicNoticesRoute: typeof ApiPublicNoticesRoute
   ApiPublicPdfPreviewRoute: typeof ApiPublicPdfPreviewRoute
   ApiPublicStatsRoute: typeof ApiPublicStatsRoute
@@ -129,6 +142,13 @@ declare module '@tanstack/react-router' {
       path: '/api/public/documents'
       fullPath: '/api/public/documents'
       preLoaderRoute: typeof ApiPublicDocumentsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/public/faculty': {
+      id: '/api/public/faculty'
+      path: '/api/public/faculty'
+      fullPath: '/api/public/faculty'
+      preLoaderRoute: typeof ApiPublicFacultyRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/api/public/notices': {
@@ -159,6 +179,7 @@ const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   ApiPublicAskRoute: ApiPublicAskRoute,
   ApiPublicDocumentsRoute: ApiPublicDocumentsRoute,
+  ApiPublicFacultyRoute: ApiPublicFacultyRoute,
   ApiPublicNoticesRoute: ApiPublicNoticesRoute,
   ApiPublicPdfPreviewRoute: ApiPublicPdfPreviewRoute,
   ApiPublicStatsRoute: ApiPublicStatsRoute,

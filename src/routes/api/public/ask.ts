@@ -4,6 +4,7 @@ import {
   getCatalogue,
   getCombinedSubjects,
   getCombinedSubjectsByRegCode,
+  getFacultyDirectory,
   getNotices,
   getRegulationClauses,
   getRetrievalIndex,
@@ -11,6 +12,7 @@ import {
   getSemesterCoursesByCode,
   getSemesterCoursesByKey,
   getSemesterCoursesByRegCode,
+  getSiteDirectory,
   getStats,
   getStructuredSyllabi,
   getStructuredSyllabiByRegCode,
@@ -125,6 +127,11 @@ import {
   verifyResponseQuality,
   type AskQualityChecks,
 } from "@/lib/riva-quality";
+import {
+  checkPrivacyOrCredentialRequest,
+  tryAnswerFacultyQuery,
+  tryAnswerSiteDirectoryQuery,
+} from "@/lib/riva-faculty";
 import {
   detectBranch,
   extractAllRegulations,
@@ -3449,6 +3456,120 @@ export const Route = createFileRoute("/api/public/ask")({
         );
         const parsed = parseStructuredIntent(question);
         const resolution = resolveTurnContext(baseState, question, parsed);
+
+        // 6a. Website-Assistant Privacy/Credential Safeguard + Faculty/Staff & Site Directory Lookup
+        // Runs BEFORE the open-world router so Step 5 teacher/staff details & Step 1 site pages
+        // answer deterministically with official website records (0 Gemini quota, never guesses).
+        const privacyGuard = checkPrivacyOrCredentialRequest(rawUserQuestion);
+        const shouldCheckDirectory =
+          Boolean(privacyGuard) ||
+          /\b(?:faculty|professors?|profs?|sirs?|madams?|ma'?ams?|mam|teachers?|lecturers?|staffs?|hods?|head\s+of|department\s+heads?|deans?|directors?|principal|supporting\s+staff|programmers?|who\s+teaches|full\s+faculty|all\s+departments?\s+(?:faculty|staff|hods?)|dr\.?\s+[a-z]+|prof\.?\s+[a-z]+|mr\.?\s+[a-z]+|mrs\.?\s+[a-z]+|ms\.?\s+[a-z]+|smt\.?\s+[a-z]+|sri\.?\s+[a-z]+|sitemap|vision\s+and\s+mission|mission\s+and\s+vision|college\s+history|rvrjc\s+history|about\s+nes|nagarjuna\s+education\s+society|founders?\s+of|president'?s?\s+message|executive\s+body|governing\s+body|organizational\s+map|rankings?\s+and\s+recognitions?|research\s+centers?|r\s*&\s*d\s+cell|rvrjc\s+patents?|college\s+patents?)\b/i.test(
+            question,
+          ) ||
+          /\b(?:evaru|cheppu|vivaralu)\b/i.test(rawUserQuestion);
+
+        if (shouldCheckDirectory) {
+          const [facultyDir, siteDir] = privacyGuard
+            ? [null, null]
+            : await Promise.all([
+                getFacultyDirectory(request),
+                getSiteDirectory(request),
+              ]);
+          const dirHit =
+            privacyGuard ??
+            tryAnswerFacultyQuery(question, facultyDir) ??
+            tryAnswerSiteDirectoryQuery(question, siteDir);
+
+          if (dirHit) {
+            const localizedDirAnswer =
+              responseLanguage === "en"
+                ? dirHit.answer
+                : wrapInstitutionalAnswerInLanguage(dirHit.answer, responseLanguage, {
+                    status: dirHit.status,
+                  });
+            const nextDirState = applyStickyLang(
+              commitTurnToState(baseState, {
+                question: rawUserQuestion,
+                resolution: {
+                  ...resolution,
+                  effectiveContext: {
+                    ...createEmptyActiveContextLike(baseState.turnCount + 1),
+                    domain: "institutional_info",
+                  },
+                  resolvedRegulation: "",
+                  resolvedProgramme: "",
+                  resolvedDepartment:
+                    dirHit.matchedPeople[0]?.departmentCode &&
+                    dirHit.matchedPeople[0].departmentCode !== "ADMIN"
+                      ? dirHit.matchedPeople[0].departmentCode
+                      : "",
+                  resolvedCodes: [],
+                  topicSwitched: baseState.activeContext.domain !== "institutional_info",
+                  preserveActiveContext: false,
+                  forceSemesterFollowup: false,
+                },
+                answer: dirHit.answer,
+                answerFound: dirHit.answerFound,
+                documentMatched: Boolean(dirHit.sourceUrl),
+                status: dirHit.status,
+                reason: dirHit.reason,
+                pendingClarification: null,
+              }),
+            );
+            const dirFollowUps = dirHit.followUpSuggestions.slice(0, 3);
+            const dirProvenance: SourceProvenance[] = dirHit.sourceUrl
+              ? [
+                  {
+                    sourceId: `DIR-${dirHit.reason}`,
+                    dataset: "rvrjc_kb",
+                    title: dirHit.sourceLabel ?? "Official RVRJC Website",
+                    identity: {
+                      regulation: "",
+                      programme: "",
+                      department:
+                        dirHit.matchedPeople[0]?.departmentCode ?? "",
+                      subjectCode: "",
+                      documentType: dirHit.reason,
+                    },
+                    verificationStatus: "verified_official",
+                    sourcePage: dirHit.sourceUrl,
+                  },
+                ]
+              : [];
+            return respond({
+              schemaVersion: "4.1.0",
+              ok: true,
+              status: dirHit.status,
+              query: rawUserQuestion,
+              answer: localizedDirAnswer,
+              answerFound: dirHit.answerFound,
+              documentMatched: Boolean(dirHit.sourceUrl),
+              mode: "rvrjc",
+              reason: dirHit.reason,
+              confidence: dirHit.answerFound ? 0.96 : 0,
+              ...(dirHit.sourceUrl ? { sourceUrl: dirHit.sourceUrl } : {}),
+              ...(dirHit.sourceLabel ? { sourceLabel: dirHit.sourceLabel } : {}),
+              ...(dirProvenance.length > 0 ? { provenance: dirProvenance } : {}),
+              activeContext: nextDirState.activeContext,
+              ...(rl.sessionId
+                ? { contextEnvelope: buildSignedEnvelope(nextDirState, rl.sessionId) }
+                : {}),
+              followUpSuggestions: dirFollowUps,
+              followUpItems: dirFollowUps.map((s) => ({
+                label: localizeSuggestionLabel(s, responseLanguage),
+                prompt: s,
+              })),
+              languageMeta,
+              aiMeta: {
+                usedAi: false,
+                provider: "none",
+                queryClass: "INSTITUTIONAL",
+                fallbackReason: dirHit.reason,
+              },
+            });
+          }
+        }
+
         const routeDecision = classifyQueryRoute(
           question,
           parsed,

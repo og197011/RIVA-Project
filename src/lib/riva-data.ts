@@ -1,4 +1,5 @@
 import type { CatalogueItem, NoticeItem, RetrievalDoc } from "./riva-retrieval";
+import type { FacultyDirectory, SiteDirectory } from "./riva-faculty";
 
 export type RivaStats = {
   generated_at_utc: string;
@@ -148,6 +149,10 @@ let cachedSemCatPromise: Promise<SemesterCourseEntry[]> | null = null;
 let cachedSemCatByKey: Map<string, SemesterCourseEntry[]> | null = null;
 let cachedSemCatByRegCode: Map<string, SemesterCourseEntry[]> | null = null;
 let cachedSemCatByCode: Map<string, SemesterCourseEntry[]> | null = null;
+let cachedFacultyDir: FacultyDirectory | null = null;
+let cachedFacultyDirPromise: Promise<FacultyDirectory | null> | null = null;
+let cachedSiteDir: SiteDirectory | null = null;
+let cachedSiteDirPromise: Promise<SiteDirectory | null> | null = null;
 
 async function loadPublicJson<T>(request: Request, path: string): Promise<T | null> {
   try {
@@ -432,4 +437,41 @@ export async function getSemesterCoursesByCode(
   await getSemesterCatalogue(request);
   const nk = codeKey.toUpperCase().replace(/[\s\-_./]+/g, "");
   return cachedSemCatByCode?.get(nk) ?? [];
+}
+
+export function getFacultyDirectory(request: Request): Promise<FacultyDirectory | null> {
+  if (cachedFacultyDir) return Promise.resolve(cachedFacultyDir);
+  if (cachedFacultyDirPromise) return cachedFacultyDirPromise;
+  cachedFacultyDirPromise = loadPublicJson<FacultyDirectory>(
+    request,
+    "/data/faculty_directory.json",
+  )
+    .then((data) => {
+      if (data && Array.isArray(data.people) && data.people.length > 0) {
+        cachedFacultyDir = data;
+        return data;
+      }
+      return null;
+    })
+    .finally(() => {
+      if (!cachedFacultyDir) cachedFacultyDirPromise = null;
+    });
+  return cachedFacultyDirPromise;
+}
+
+export function getSiteDirectory(request: Request): Promise<SiteDirectory | null> {
+  if (cachedSiteDir) return Promise.resolve(cachedSiteDir);
+  if (cachedSiteDirPromise) return cachedSiteDirPromise;
+  cachedSiteDirPromise = loadPublicJson<SiteDirectory>(request, "/data/site_directory.json")
+    .then((data) => {
+      if (data && Array.isArray(data.pages) && data.pages.length > 0) {
+        cachedSiteDir = data;
+        return data;
+      }
+      return null;
+    })
+    .finally(() => {
+      if (!cachedSiteDir) cachedSiteDirPromise = null;
+    });
+  return cachedSiteDirPromise;
 }

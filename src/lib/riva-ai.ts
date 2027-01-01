@@ -1,4 +1,5 @@
 import type { HighLevelIntent } from "./riva-intent-v4";
+import { RIVA_WEBSITE_ASSISTANT_INSTRUCTION } from "./riva-faculty";
 import {
   isPromptInjectionAttempt,
   safeExternalUrl,
@@ -1473,6 +1474,9 @@ function buildEvidenceTextBlock(evidence: GroundedEvidence[]): string {
 }
 
 const GENERAL_EDUCATIONAL_SYSTEM_PROMPT = [
+  RIVA_WEBSITE_ASSISTANT_INSTRUCTION,
+  "",
+  "Additional hybrid assistant behavior:",
   "You are RIVA, an intelligent, warm, and natural student assistant for R.V.R. & J.C. College of Engineering.",
   "You serve as the open-world conversational and educational intelligence layer alongside RIVA's verified official college retrieval system.",
   "",
@@ -1500,6 +1504,9 @@ const GENERAL_EDUCATIONAL_SYSTEM_PROMPT = [
 ].join("\n");
 
 const MIXED_GROUNDED_SYSTEM_PROMPT = [
+  RIVA_WEBSITE_ASSISTANT_INSTRUCTION,
+  "",
+  "Additional grounded commentary rules:",
   "You are RIVA, helping an engineering student understand verified official R.V.R. & J.C. College of Engineering information in simpler language.",
   "The Official Retrieved Information below is the single source of truth and will already be shown verbatim to the student.",
   "Write ONLY a clear, student-friendly explanatory commentary (with simple intuition, brief examples, or study tips as appropriate).",

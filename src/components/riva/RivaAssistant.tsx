@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   AlertTriangle,
   Bookmark,
@@ -306,15 +306,88 @@ function tablesToCsv(blocks: MessageBlock[]): string {
     .join("\n\n");
 }
 
+const INLINE_LINK_RE =
+  /(\[[^\]\n]+\]\(https?:\/\/[^\s)]+\)|https?:\/\/[^\s<>()[\]"']+|[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})/g;
+
+function renderTextWithLinks(text: string, keyPrefix: string) {
+  const out: ReactNode[] = [];
+  let lastIndex = 0;
+  let matchIdx = 0;
+  for (const m of text.matchAll(INLINE_LINK_RE)) {
+    const start = m.index ?? 0;
+    const raw = m[0];
+    if (start > lastIndex) {
+      out.push(<span key={`${keyPrefix}-t-${matchIdx}`}>{text.slice(lastIndex, start)}</span>);
+    }
+    const mdMatch = raw.match(/^\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)$/);
+    if (mdMatch?.[1] && mdMatch[2]) {
+      const safe = safeHttpUrl(mdMatch[2]);
+      if (safe) {
+        out.push(
+          <a
+            key={`${keyPrefix}-ml-${matchIdx}`}
+            href={safe}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="font-medium text-[#0d5bd8] underline underline-offset-2 hover:text-[#083e99] break-words"
+          >
+            {mdMatch[1]}
+          </a>,
+        );
+      } else {
+        out.push(<span key={`${keyPrefix}-mu-${matchIdx}`}>{raw}</span>);
+      }
+    } else if (/^https?:\/\//i.test(raw)) {
+      const trimmed = raw.replace(/[.,;:!?·]+$/, "");
+      const trailing = raw.slice(trimmed.length);
+      const safe = safeHttpUrl(trimmed);
+      if (safe) {
+        out.push(
+          <a
+            key={`${keyPrefix}-u-${matchIdx}`}
+            href={safe}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="font-medium text-[#0d5bd8] underline underline-offset-2 hover:text-[#083e99] [overflow-wrap:anywhere]"
+          >
+            {trimmed}
+          </a>,
+        );
+        if (trailing) {
+          out.push(<span key={`${keyPrefix}-ut-${matchIdx}`}>{trailing}</span>);
+        }
+      } else {
+        out.push(<span key={`${keyPrefix}-uf-${matchIdx}`}>{raw}</span>);
+      }
+    } else {
+      out.push(
+        <a
+          key={`${keyPrefix}-em-${matchIdx}`}
+          href={`mailto:${raw}`}
+          className="font-medium text-[#0d5bd8] underline underline-offset-2 hover:text-[#083e99] [overflow-wrap:anywhere]"
+        >
+          {raw}
+        </a>,
+      );
+    }
+    lastIndex = start + raw.length;
+    matchIdx += 1;
+  }
+  if (lastIndex < text.length) {
+    out.push(<span key={`${keyPrefix}-end`}>{text.slice(lastIndex)}</span>);
+  }
+  return out.length > 0 ? out : text;
+}
+
 function renderInlineBold(text: string, keyPrefix: string) {
   const parts = text.split(
-    /(\*\*[^*\n]+\*\*|`[^`\n]+`|(?<![\w*])\*[^\s*](?:[^*\n]*?[^\s*])?\*(?![\w*]))/g,
+    /(\*\*[^*\n]+\*\*|`[^`\n]+`|\[[^\]\n]+\]\(https?:\/\/[^\s)]+\)|(?<![\w*])\*[^\s*](?:[^*\n]*?[^\s*])?\*(?![\w*]))/g,
   );
   return parts.map((part, idx) => {
     if (part.startsWith("**") && part.endsWith("**") && part.length > 4) {
       return (
         <strong key={`${keyPrefix}-b-${idx}`} className="font-bold text-[#0d2a5c]">
-          {part.slice(2, -2)}
+          {renderTextWithLinks(part.slice(2, -2), `${keyPrefix}-bl-${idx}`)}
         </strong>
       );
     }
@@ -328,6 +401,13 @@ function renderInlineBold(text: string, keyPrefix: string) {
         </code>
       );
     }
+    if (/^\[[^\]\n]+\]\(https?:\/\/[^\s)]+\)$/.test(part)) {
+      return (
+        <span key={`${keyPrefix}-md-${idx}`}>
+          {renderTextWithLinks(part, `${keyPrefix}-mdl-${idx}`)}
+        </span>
+      );
+    }
     if (
       part.startsWith("*") &&
       part.endsWith("*") &&
@@ -338,11 +418,15 @@ function renderInlineBold(text: string, keyPrefix: string) {
     ) {
       return (
         <em key={`${keyPrefix}-i-${idx}`} className="italic">
-          {part.slice(1, -1)}
+          {renderTextWithLinks(part.slice(1, -1), `${keyPrefix}-il-${idx}`)}
         </em>
       );
     }
-    return <span key={`${keyPrefix}-s-${idx}`}>{part}</span>;
+    return (
+      <span key={`${keyPrefix}-s-${idx}`}>
+        {renderTextWithLinks(part, `${keyPrefix}-sl-${idx}`)}
+      </span>
+    );
   });
 }
 
@@ -504,11 +588,14 @@ function renderFormattedTextBlock(
       /^UNIT\s+(?:I|II|III|IV|V|VI)(?:\s|$|—|–|-)/i.test(l.trim()) ||
       /^\s{2,}[-•]\s+/.test(l) ||
       /^[-•*]\s+/.test(l.trim()) ||
+      /\[[^\]\n]+\]\(https?:\/\/[^\s)]+\)/.test(l) ||
+      /https?:\/\/[^\s<>()[\]"']+/.test(l) ||
+      /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/.test(l) ||
       (isFirstAcademicBlock && ACADEMIC_SUBJECT_HEADING_RE.test(l.trim())) ||
       /^📄\s*[A-Z]{2,5}(?:\/[A-Z0-9]+)?\d{2,3}[A-Z]?\s*[-—–]\s+/.test(l.trim()),
   );
   if (!hasRichStructure) {
-    return content;
+    return renderTextWithLinks(content, keyPrefix);
   }
   return (
     <div className="space-y-0.5 whitespace-normal">

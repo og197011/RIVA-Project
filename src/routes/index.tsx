@@ -34,6 +34,7 @@ import {
   InfoSection,
 } from "@/components/riva/CampusSections";
 import { OfficialLandingPage } from "@/components/riva/OfficialLandingPage";
+import { FacultyDirectory } from "@/components/riva/FacultyDirectory";
 import { DocumentPreviewModal, type PreviewMeta } from "@/components/riva/DocumentPreviewModal";
 import { FAQ } from "@/lib/rvrjc-kb";
 import type { RivaStats } from "@/lib/riva-data";
@@ -76,6 +77,7 @@ type TabId =
   | "admissions"
   | "apply"
   | "departments"
+  | "faculty"
   | "portal"
   | "campusmap"
   | "faq"
@@ -91,6 +93,7 @@ const NAV_TABS: Array<{ id: TabId; label: string; icon: typeof Home }> = [
   { id: "regulations", label: "Regulations", icon: Scale },
   { id: "admissions", label: "Admissions", icon: Users },
   { id: "departments", label: "Departments", icon: Building2 },
+  { id: "faculty", label: "Faculty & HODs", icon: GraduationCap },
   { id: "portal", label: "Portals", icon: IndianRupee },
   { id: "campusmap", label: "Campus Map", icon: MapPin },
   { id: "faq", label: "FAQ", icon: HelpCircle },
@@ -138,6 +141,13 @@ const QUICK_ACTIONS = [
     desc: "Department & regulation-wise syllabus archive",
     kind: "tab" as const,
     target: "syllabus" as TabId,
+  },
+  {
+    icon: Users,
+    title: "All HODs & Faculty List",
+    desc: "All 19 department HODs & 516 verified faculty/staff profiles",
+    kind: "tab" as const,
+    target: "faculty" as TabId,
   },
   {
     icon: FileSearch,
@@ -605,6 +615,7 @@ function RivaApp() {
           {tab === "admissions" && <InfoSection id="admissions" onNavigate={navigate} />}
           {tab === "apply" && <ApplyChecklistSection />}
           {tab === "departments" && <InfoSection id="departments" onNavigate={navigate} />}
+          {tab === "faculty" && <FacultyDirectory onAskAbout={askRiva} />}
           {tab === "portal" && <InfoSection id="portal" onNavigate={navigate} />}
           {tab === "campusmap" && <CampusMapSection />}
           {tab === "coverage" && <CoverageDashboard />}
