@@ -1440,6 +1440,7 @@ export function answerSyllabusStructured(
     `📄 ${s.title}`,
     `Identifiers: ${[s.reg, s.dept, s.code, s.lab ? "Lab Syllabus" : "Syllabus", s.sem ? `Semester ${s.sem}` : "", s.grp].filter(Boolean).join(" · ")}`,
     `Verification: Verified Official Document · Format: PDF`,
+    ...(s.sem && !opts.sourceOnly && !opts.originalPdfOnly ? [`Semester: ${s.sem}`] : []),
     ...(opts.assumptionNote ? [`Note: ${opts.assumptionNote}`] : []),
     "",
   ];
@@ -1493,11 +1494,6 @@ export function answerSyllabusStructured(
       );
       lines.push("Experiments / Practical Topics:");
       lines.push(s.experiments.slice(0, 900));
-    } else if (s.objectives) {
-      lines.push(
-        "Note: Detailed unit headings are not extracted separately in RIVA for this official syllabus PDF.",
-      );
-      lines.push(`Course Objectives: ${s.objectives.slice(0, 500)}`);
     } else {
       lines.push(
         "Note: Detailed unit headings are not extracted separately in RIVA for this official syllabus PDF. Open the official PDF below for full content.",
@@ -1613,17 +1609,13 @@ export function answerSyllabusStructured(
           }
         }
       }
-      if (section === "overview" && s.outcomes && opts.syllabusMode !== "headings_only") {
-        lines.push("");
-        lines.push(
-          `Course Outcomes: ${s.outcomes.slice(0, 320)}${s.outcomes.length > 320 ? "…" : ""}`,
-        );
-      }
     } else if (s.experiments) {
       lines.push("Experiments / Practical Topics:");
       lines.push(s.experiments.slice(0, 900));
-    } else if (s.objectives) {
-      lines.push(`Course Objectives: ${s.objectives.slice(0, 600)}`);
+    } else {
+      lines.push(
+        "Note: Detailed unit headings are not extracted separately for this official syllabus PDF. Open the official PDF for full content.",
+      );
     }
     return lines.join("\n");
   }
@@ -3007,18 +2999,25 @@ export function answerIndividualSubject(input: IndividualSubjectInput) {
       ...(notes.length > 0 ? { assumptionNote: notes.join(" ") } : {}),
     });
 
-    // Inject verified L/T/P & credits right below Verification line on overview/summary responses
+    // Inject verified Semester (if absent) + L/T/P + Credits right below Verification line on overview/summary responses
     let enrichedText = answerText;
+    const verifiedSemVal = String(chosenSem?.sem ?? (stdEnriched.sem || "")).trim();
+    const hasSemLine = /^Semester:\s*/m.test(answerText);
     if (
       (section === "overview" || field === "summary") &&
       !input.opts?.sourceOnly &&
       !input.opts?.originalPdfOnly &&
-      (effLtp || effCredits)
+      ((verifiedSemVal && !hasSemLine) || effLtp || effCredits)
     ) {
-      const metaLine = `Periods/Week (L/T/P): ${effLtp || "Unavailable"} · Credits: ${effCredits || "Unavailable"}`;
+      const metaParts = [
+        ...(verifiedSemVal && !hasSemLine ? [`Semester: ${verifiedSemVal}`] : []),
+        ...(effLtp || effCredits
+          ? [`Periods/Week (L/T/P): ${effLtp || "Unavailable"} · Credits: ${effCredits || "Unavailable"}`]
+          : []),
+      ];
       enrichedText = answerText.replace(
         /(Verification: Verified Official Document · Format: PDF)/,
-        `$1\n${metaLine}`,
+        `$1\n${metaParts.join(" · ")}`,
       );
     }
 

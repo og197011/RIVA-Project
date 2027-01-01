@@ -96,9 +96,11 @@ import {
 } from "@/lib/riva-query-router";
 import {
   bridgeTeluguQueryToEnglish,
+  bridgeTenglishQueryToEnglish,
   detectInputLanguage,
   detectTeluguFastPath,
   getLocalizedSystemMessage,
+  localizeSuggestionLabel,
   normalizeLanguagePreference,
   resolveResponseLanguage,
   wrapInstitutionalAnswerInLanguage,
@@ -3214,12 +3216,19 @@ export const Route = createFileRoute("/api/public/ask")({
           );
         }
 
-        // 2b. Pillar 2: Native Telugu detection & query bridging (leaves English/Tenglish untouched!)
+        // 2b. Pillar 2 (AI V3): Universal 3-language input understanding (Telugu + Tenglish + English)
+        //     independent of selected output language.
         const rawUserQuestion = question;
         const langDetection = detectInputLanguage(rawUserQuestion);
         const teBridge = bridgeTeluguQueryToEnglish(rawUserQuestion);
-        const effectiveQuery =
-          teBridge.hadTelugu && teBridge.bridgedQuery ? teBridge.bridgedQuery : rawUserQuestion;
+        const tengBridge = teBridge.hadTelugu
+          ? { bridgedQuery: teBridge.bridgedQuery, hadTelugu: false, matchedTerms: 0 }
+          : bridgeTenglishQueryToEnglish(rawUserQuestion);
+        const effectiveQuery = teBridge.hadTelugu && teBridge.bridgedQuery
+          ? teBridge.bridgedQuery
+          : tengBridge.matchedTerms > 0 && tengBridge.bridgedQuery
+            ? tengBridge.bridgedQuery
+            : rawUserQuestion;
         const isShortFollowupTurn =
           rawUserQuestion.trim().split(/\s+/).filter(Boolean).length <= 6 &&
           !/\b(?:reset|clear)\b/i.test(rawUserQuestion);
@@ -3574,6 +3583,12 @@ export const Route = createFileRoute("/api/public/ask")({
               ? { contextEnvelope: buildSignedEnvelope(nextState, rl.sessionId) }
               : {}),
             followUpSuggestions: eduRes.ok ? qRes.followUpSuggestions : [],
+            followUpItems: eduRes.ok
+              ? qRes.followUpSuggestions.map((s) => ({
+                  label: localizeSuggestionLabel(s, responseLanguage),
+                  prompt: s,
+                }))
+              : [],
             qualityChecks: qRes.qualityChecks,
             contract,
             validationChecks: repaired.validationChecks,
@@ -3981,7 +3996,58 @@ export const Route = createFileRoute("/api/public/ask")({
           editsCount: parsed.nluEdits?.length ?? 0,
         };
 
-        // 12. R5 Quality Verification Gate & Follow-Up Suggestions
+        // 12. R5/AI-V3 Quality Verification Gate & Dynamic Same-Semester Suggestions
+        let sameSemesterSubjects:
+          | Array<{ code: string; title: string; reg: string; dept: string; sem: number }>
+          | undefined;
+        let availableUnits: string[] | undefined;
+        if (nextState.activeContext.domain === "subject" && nextState.activeContext.subjectCode) {
+          const sReg = sourceForCommit?.regulation || nextState.activeContext.regulation;
+          const sCode = sourceForCommit?.subjectCode || nextState.activeContext.subjectCode;
+          const sDept =
+            sourceForCommit?.department && sourceForCommit.department !== "INSTITUTIONAL"
+              ? sourceForCommit.department
+              : nextState.activeContext.department;
+          const sProg = nextState.activeContext.programme || "BTECH";
+          if (sReg && sCode) {
+            const matchedSyllabi = await getStructuredSyllabiByRegCode(request, sReg, sCode).catch(
+              () => [],
+            );
+            const bestSyl =
+              matchedSyllabi.find((x) => !sDept || x.dept.toUpperCase() === sDept.toUpperCase()) ??
+              matchedSyllabi[0];
+            if (bestSyl?.units && bestSyl.units.length > 0) {
+              availableUnits = bestSyl.units.map((u) => u.unit);
+            }
+            const verifiedSem =
+              nextState.activeContext.semesterNumber ??
+              (bestSyl?.sem ? Number.parseInt(bestSyl.sem, 10) : undefined);
+            if (verifiedSem && Number.isInteger(verifiedSem) && sDept && sDept !== "INSTITUTIONAL") {
+              const sibRows = await getSemesterCoursesByKey(
+                request,
+                sReg,
+                sProg,
+                sDept,
+                verifiedSem,
+              ).catch(() => []);
+              if (sibRows.length > 0) {
+                if (nextState.activeContext.semesterNumber === undefined) {
+                  nextState.activeContext.semesterNumber = verifiedSem;
+                }
+                sameSemesterSubjects = sibRows
+                  .filter((r) => Boolean(r.code && r.title))
+                  .map((r) => ({
+                    code: r.code,
+                    title: r.title,
+                    reg: r.reg,
+                    dept: r.dept,
+                    sem: r.sem,
+                  }));
+              }
+            }
+          }
+        }
+
         const qRes = verifyResponseQuality({
           query: question,
           answer: repaired.answer,
@@ -3997,6 +4063,8 @@ export const Route = createFileRoute("/api/public/ask")({
           aiMeta,
           intent: parsed.intent,
           resultEntities: nextState.lastResultEntities,
+          ...(sameSemesterSubjects ? { sameSemesterSubjects } : {}),
+          ...(availableUnits ? { availableUnits } : {}),
         });
 
         const localizedAnswer =
@@ -4041,6 +4109,12 @@ export const Route = createFileRoute("/api/public/ask")({
           errorCode: aiMeta.errorCode,
         });
 
+        const finalSuggestions = repaired.suppressLinks ? [] : qRes.followUpSuggestions;
+        const finalFollowUpItems = finalSuggestions.map((s) => ({
+          label: localizeSuggestionLabel(s, responseLanguage),
+          prompt: s,
+        }));
+
         return respond({
           ...finalPayload,
           activeContext: finalStateWithLang.activeContext,
@@ -4049,7 +4123,8 @@ export const Route = createFileRoute("/api/public/ask")({
             : {}),
           ...(verifiedProv && verifiedProv.length > 0 ? { provenance: verifiedProv } : {}),
           ...(outcome.conflicts.length > 0 ? { conflicts: outcome.conflicts } : {}),
-          followUpSuggestions: repaired.suppressLinks ? [] : qRes.followUpSuggestions,
+          followUpSuggestions: finalSuggestions,
+          followUpItems: finalFollowUpItems,
           qualityChecks: qRes.qualityChecks,
           contract,
           validationChecks: repaired.validationChecks,

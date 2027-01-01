@@ -57,7 +57,26 @@ const DIR_ENGLISH_RE =
 
 // Romanized Telugu markers (kept conservative to avoid English false positives).
 const TENGLISH_HINT_RE =
-  /\b(cheppu|cheppandi|kavali|kavala|ivvu|ivvandi|chupinchu|chupinchandi|pampu|pampandi|ekkada|epudu|eppudu|entha|emiti|enti|cheyi|cheyandi|vaddu|kuda|matrame|gurinchi|nenu|naaku|mee|manaki|inka|telugu\s+lo|lo\s+cheppu|lo\s+explain|unna|undi|unnayi|untundi|ledu|levu|saripothunda|vachinda|raavali|rayali|chadavali|ardham|artham)\b/i;
+  /\b(cheppu|cheppandi|chepandi|kavali|kaavali|kavala|ivvu|ivvandi|chupinchu|chupinchandi|chupinchey|pampu|pampandi|ekkada|ekada|epudu|eppudu|entha|enta|enni|enno|emiti|enti|yenti|cheyi|cheyyi|cheyandi|chey|vaddu|kuda|kooda|matrame|gurinchi|gurunchi|nenu|naaku|mee|manaki|inka|telugu\s+lo|lo\s+cheppu|lo\s+explain|unna|undi|unnayi|unnay|unai|untundi|undali|undaali|ledu|levu|saripothunda|vachinda|raavali|rayali|chadavali|ardham|artham)\b/i;
+
+// Tenglish -> retrieval-friendly normalized English bridge (preserves codes/numbers/regs verbatim).
+// IMPORTANT: Keep Tenglish formatting markers (`table lo`, `numbers lo`, `bold ga`, `ivvu`, etc.)
+// intact so `riva-nlu-normalize.ts` handles them accurately!
+const TENGLISH_BRIDGE_PATTERNS: Array<[RegExp, string]> = [
+  [/\benni\s+units?\s+(?:unnayi|unnay|unai|unna|untayi|undi)\b/gi, "units headings"],
+  [/\blo\s+enni\s+units?\b/gi, "units headings"],
+  [/\bhow\s+many\s+units?\b/gi, "units headings"],
+  [/\bentha\s+(?:undali|undaali|kaavali|kavali)\b/gi, "requirement"],
+  [/\b(?:attendance|attendence)\s+enta\b/gi, "attendance requirement"],
+  [/\bsecond\s+unit\b/gi, "unit 2"],
+  [/\bfirst\s+unit\b/gi, "unit 1"],
+  [/\bthird\s+unit\b/gi, "unit 3"],
+  [/\bfourth\s+unit\b/gi, "unit 4"],
+  [/\bfifth\s+unit\b/gi, "unit 5"],
+  [/\bsixth\s+unit\b/gi, "unit 6"],
+  [/\b(?:cheyyi|chey)\b/gi, " "],
+  [/\b(?:unnayi|unnay|unai|undali|undaali)\b/gi, " "],
+];
 
 // Ordered multi-word / compound phrases FIRST, then single-word Telugu academic terms.
 // Case-insensitive; Telugu tokens are matched with Unicode-safe boundaries (not ASCII `\b`).
@@ -86,6 +105,13 @@ const TELUGU_PHRASE_MAP: Array<[RegExp, string]> = [
   [/ఎన్ని\s*క్రెడిట్లు/g, "how many credits"],
   [/ఎంత\s*శాతం/g, "percentage"],
   [/మరియు|ఇంకా/g, "and"],
+  [/ఎంత\s*ఉండాలి|ఎంత\s*అవసరం/g, "requirement"],
+  [/ఎన్ని\s*యూనిట్లు\s*ఉన్నాయి|ఎన్ని\s*యూనిట్లు/g, "units headings"],
+  [/ఫస్ట్\s*యూనిట్/g, "unit 1"],
+  [/సెకండ్\s*యూనిట్/g, "unit 2"],
+  [/థర్డ్\s*యూనిట్/g, "unit 3"],
+  [/ఫోర్త్\s*యూనిట్/g, "unit 4"],
+  [/ఫిఫ్త్\s*యూనిట్/g, "unit 5"],
   [/మొదటి\s*యూనిట్/g, "unit 1"],
   [/రెండవ\s*యూనిట్|రెండో\s*యూనిట్/g, "unit 2"],
   [/మూడవ\s*యూనిట్|మూడో\s*యూనిట్/g, "unit 3"],
@@ -106,11 +132,12 @@ const TELUGU_PHRASE_MAP: Array<[RegExp, string]> = [
 ];
 
 const TELUGU_WORD_MAP: Array<[RegExp, string]> = [
+  [/అటెండెన్స్(?:‌?ను|‌?ని|‌?లో|‌?కి|‌?కు)?/g, "attendance"],
   [/హాజరు(?:ను|ని|లో|పై|కి|కు)?/g, "attendance"],
   [/నియమాలను|నియమాల|నియమాలు|నియమం|నిబంధనలను|నిబంధనల|నిబంధనలు|రూల్స్/g, "rules"],
   [/సిలబస్(?:‌?ను|‌?ని|‌?లో|‌?కి|‌?కు)?/g, "syllabus"],
   [/రెగ్యులేషన్లను|రెగ్యులేషన్ల|రెగ్యులేషన్లు|రెగ్యులేషన్(?:‌?ను|‌?ని|‌?లో)?/g, "regulations"],
-  [/యూనిట్(?:‌?ను|‌?ని|‌?లో)?/g, "unit"],
+  [/యూనిట్లను|యూనిట్ల|యూనిట్లు|యూనిట్(?:‌?ను|‌?ని|‌?లో)?/g, "unit"],
   [/సబ్జెక్టులను|సబ్జెక్టుల|సబ్జెక్టులు|సబ్జెక్ట్(?:‌?ను|‌?ని|‌?లో)?|పాఠ్యాంశాలు/g, "subjects"],
   [/సెమిస్టర్(?:‌?ను|‌?ని|‌?లో|‌?కి|‌?కు)?/g, "semester"],
   [/క్రెడిట్లను|క్రెడిట్ల|క్రెడిట్లు|క్రెడిట్/g, "credits"],
@@ -149,7 +176,8 @@ const TELUGU_WORD_MAP: Array<[RegExp, string]> = [
   [/మాత్రమే/g, "only"],
   [/లేకుండా/g, "without"],
   [/వివరించండి|వివరించు|చెప్పండి|చెప్పు|ఇవ్వండి|ఇవ్వు|చూపించండి|చూపించు|తెలియజేయండి|తెలపండి|చేయి|చేయండి|అందించు|అందించండి/g, ""],
-  [/ఏమిటి|ఏంటి|ఎంత|ఎక్కడ|ఎప్పుడు|ఎలా|ఎందుకు|ఉందా|ఉన్నాయా|కావాలి/g, ""],
+  [/ఉన్నాయి|ఉంది|ఉండాలి|అవసరం/g, ""],
+  [/ఏమిటి|ఏంటి|ఎంత|ఎన్ని|ఎక్కడ|ఎప్పుడు|ఎలా|ఎందుకు|ఉందా|ఉన్నాయా|కావాలి/g, ""],
   [/గురించి|యొక్క|కోసం|నుండి|నుంచి|ద్వారా|అనేది|అనే|లోపల|మధ్య|పై/g, " "],
   // Strip standalone Telugu case markers / postpositions left after English tokens
   [/(^|\s)(?:ని|ను|లో|కి|కు|తో|పై|గా|ఒక|ఆ|ఈ|నా|మా|మీ)(?=\s|$|[?.!,])/g, " "],
@@ -157,7 +185,7 @@ const TELUGU_WORD_MAP: Array<[RegExp, string]> = [
 
 // Telugu script institutional anchors (for router accuracy without catching general Telugu questions).
 export const TELUGU_INSTITUTIONAL_ANCHOR_RE =
-  /(?:హాజరు|సిలబస్|పాఠ్య\s*ప్రణాళిక|రెగ్యులేషన్|నోటీసు|నోటీస్|ప్రకటనలు|సర్క్యులర్|టైమ్\s*టేబుల్|సమయ\s*పట్టిక|క్యాలెండర్|ఫీజు|స్కాలర్‌?షిప్|హాస్టల్|బస్సు|రవాణా|కండోనేషన్|డిటెన్షన్|సప్లిమెంటరీ|రీవాల్యుయేషన్|హాల్\s*టికెట్|అడ్మిషన్|ప్రవేశం|క్రెడిట్|సెమిస్టర్|యూనిట్|సబ్జెక్ట్|సబ్జెక్టు|ల్యాబ్|ఫలితాలు)/;
+  /(?:అటెండెన్స్|హాజరు|సిలబస్|పాఠ్య\s*ప్రణాళిక|రెగ్యులేషన్|నోటీసు|నోటీస్|ప్రకటనలు|సర్క్యులర్|టైమ్\s*టేబుల్|సమయ\s*పట్టిక|క్యాలెండర్|ఫీజు|స్కాలర్‌?షిప్|హాస్టల్|బస్సు|రవాణా|కండోనేషన్|డిటెన్షన్|సప్లిమెంటరీ|రీవాల్యుయేషన్|హాల్\s*టికెట్|అడ్మిషన్|ప్రవేశం|క్రెడిట్|సెమిస్టర్|యూనిట్|సబ్జెక్ట్|సబ్జెక్టు|ల్యాబ్|ఫలితాలు)/;
 
 const TELUGU_GREETING_RE =
   /^\s*(?:నమస్కారం|నమస్తే|హలో|హాయ్|శుభోదయం|శుభ\s*మధ్యాహ్నం|శుభ\s*సాయంత్రం)(?:\s+(?:రివా|మిత్రమా|సర్|మేడమ్|బ్రదర్|అన్న))?\s*[!?.]*\s*$/;
@@ -480,6 +508,111 @@ export function getLocalizedSystemMessage(
 }
 
 /**
+ * Normalizes Romanized Telugu (Tenglish) spelling variants and question phrasing into
+ * retrieval-friendly English tokens while preserving subject codes, regulations, numbers,
+ * and technical nouns verbatim. Used alongside Telugu-script bridging so input understanding
+ * stays independent of the selected output language.
+ */
+export function bridgeTenglishQueryToEnglish(rawQuery: string): TeluguBridgeResult {
+  const raw = String(rawQuery ?? "").trim();
+  if (!raw || !TENGLISH_HINT_RE.test(raw)) {
+    return { bridgedQuery: raw, hadTelugu: false, matchedTerms: 0 };
+  }
+  let out = raw;
+  out = out.replace(DIR_TENGLISH_RE, " ").replace(DIR_TELUGU_RE, " ").replace(DIR_ENGLISH_RE, " ");
+  DIR_TELUGU_RE.lastIndex = 0;
+  DIR_TENGLISH_RE.lastIndex = 0;
+  DIR_ENGLISH_RE.lastIndex = 0;
+  let matchedTerms = 0;
+  for (const [rx, replacement] of TENGLISH_BRIDGE_PATTERNS) {
+    if (rx.test(out)) {
+      rx.lastIndex = 0;
+      out = out.replace(rx, ` ${replacement} `);
+      matchedTerms++;
+    }
+    rx.lastIndex = 0;
+  }
+  out = out
+    .replace(/\s+/g, " ")
+    .replace(/\s+([?.!,])/g, "$1")
+    .trim();
+  if (!out) return { bridgedQuery: raw, hadTelugu: false, matchedTerms };
+  return { bridgedQuery: out, hadTelugu: false, matchedTerms };
+}
+
+/**
+ * Localizes follow-up suggestion display labels to the active output language while
+ * keeping executable prompts grounded and clean.
+ */
+export function localizeSuggestionLabel(prompt: string, lang: EffectiveLanguage): string {
+  const p = String(prompt ?? "").trim();
+  if (!p || lang === "en") return p;
+
+  const exploreMatch = p.match(/^(?:Explore\s+)?(?:(R\d{2})\s+)?([A-Z]{2,5}\d{2,3}[A-Z]?)(?:\s+syllabus)?$/i);
+  if (exploreMatch?.[2]) {
+    const code = exploreMatch[2].toUpperCase();
+    const reg = exploreMatch[1] ? `${exploreMatch[1].toUpperCase()} ` : "";
+    return lang === "te"
+      ? `${reg}${code} సిలబస్ చూడండి`
+      : `${reg}${code} syllabus chudandi`;
+  }
+
+  const unitMatch = p.match(/^(?:Show\s+)?(?:([A-Z]{2,5}\d{2,3}[A-Z]?)\s+)?UNIT\s+(I|II|III|IV|V|VI)$/i);
+  if (unitMatch?.[2]) {
+    const code = unitMatch[1] ? `${unitMatch[1].toUpperCase()} ` : "";
+    return lang === "te"
+      ? `${code}యూనిట్ ${unitMatch[2].toUpperCase()}`
+      : `${code}UNIT ${unitMatch[2].toUpperCase()} chudandi`;
+  }
+
+  const topicsMatch = p.match(/^Topics\s+in\s+(?:([A-Z]{2,5}\d{2,3}[A-Z]?)\s+)?UNIT\s+(I|II|III|IV|V|VI)$/i);
+  if (topicsMatch?.[2]) {
+    const code = topicsMatch[1] ? `${topicsMatch[1].toUpperCase()} ` : "";
+    return lang === "te"
+      ? `${code}యూనిట్ ${topicsMatch[2].toUpperCase()} అంశాలు`
+      : `${code}UNIT ${topicsMatch[2].toUpperCase()} topics`;
+  }
+
+  if (/attendance rules/i.test(p)) {
+    const reg = p.match(/\b(R\d{2})\b/i)?.[1]?.toUpperCase() ?? "R24";
+    return lang === "te" ? `${reg} హాజరు నియమాలు` : `${reg} attendance rules`;
+  }
+  if (/SGPA.*CGPA/i.test(p)) {
+    const reg = p.match(/\b(R\d{2})\b/i)?.[1]?.toUpperCase() ?? "R24";
+    return lang === "te" ? `${reg} SGPA/CGPA గణన` : `${reg} SGPA/CGPA calculation`;
+  }
+  if (/minimum credits/i.test(p)) {
+    const reg = p.match(/\b(R\d{2})\b/i)?.[1]?.toUpperCase() ?? "R24";
+    return lang === "te" ? `${reg} ప్రమోషన్ క్రెడిట్లు` : `${reg} promotion credits`;
+  }
+  if (/simple example/i.test(p)) {
+    return lang === "te" ? "సులభమైన ఉదాహరణ ఇవ్వండి" : "Simple example ivvu";
+  }
+  if (/step by step/i.test(p)) {
+    return lang === "te" ? "దశలవారీగా వివరించండి" : "Step by step explain cheyyi";
+  }
+  if (/3 key points/i.test(p)) {
+    return lang === "te" ? "3 ముఖ్య అంశాలు" : "3 key points lo cheppu";
+  }
+  if (/only labs/i.test(p)) {
+    return lang === "te" ? "ల్యాబ్‌లు మాత్రమే" : "Labs matrame";
+  }
+  if (/only theory/i.test(p)) {
+    return lang === "te" ? "థియరీ మాత్రమే" : "Theory matrame";
+  }
+  if (/all subjects/i.test(p)) {
+    return lang === "te" ? "అన్ని సబ్జెక్టులు" : "All subjects chupinchu";
+  }
+  if (/academic calendar/i.test(p)) {
+    return lang === "te" ? "విద్యా క్యాలెండర్ 2026-27" : "Academic Calendar 2026-27";
+  }
+  if (/examination notifications/i.test(p)) {
+    return lang === "te" ? "తాజా పరీక్షల నోటీసులు" : "Latest exam notices";
+  }
+  return p;
+}
+
+/**
  * Grounded Telugu / Tenglish wrapper for deterministic institutional responses.
  * Preserves EVERY verified English code, number, regulation, clause, official text, and URL
  * 100% verbatim while presenting readable localized framing and labels.
@@ -505,10 +638,13 @@ export function wrapInstitutionalAnswerInLanguage(
       meta.unit ? `Unit ${meta.unit}` : "",
     ].filter(Boolean);
     const idNote = idParts.length > 0 ? ` (${idParts.join(" · ")})` : "";
-    return (
-      `Idhi verified official RVRJC info${idNote} — codes, regulations & values exact ga unchamu:\n\n` +
-      officialAnswer
-    );
+    const tenHeader =
+      meta.status === "clarification_needed"
+        ? `**Clarification kavali:** Exact official RVRJC info kosam kinda details confirm cheyyandi.`
+        : meta.status === "no_matching_document"
+          ? `**Official record dorakaledu:** Verified info lenappudu nenu guess cheyanu. Exact status kinda undi:`
+          : `**Verified official RVRJC info${idNote}** — codes, numbers & values exact ga unchamu:`;
+    return `${tenHeader}\n\n${officialAnswer}`;
   }
 
   // Native Telugu framing ("te") — NEVER mutates numbers, codes, URLs, or official quotes.
@@ -523,7 +659,7 @@ export function wrapInstitutionalAnswerInLanguage(
   let header: string;
   if (meta.status === "clarification_needed") {
     header =
-      "**స్పష్టీకరణ అవసరం (Clarification needed):** ఖచ్చితమైన అధికారిక సమాచారం కోసం దయచేసి క్రింది వివరాలను తెలియజేయండి.";
+      "**స్పష్టీకరణ అవసరం:** ఖచ్చితమైన అధికారిక సమాచారం కోసం దయచేసి క్రింది వివరాలను తెలియజేయండి.";
   } else if (meta.status === "no_matching_document") {
     header =
       "**అధికారిక పత్రం కనుగొనబడలేదు:** ధృవీకరించని సమాచారాన్ని నేను ఊహించి చెప్పను. అధికారిక స్థితి క్రింద ఇవ్వబడింది:";
@@ -533,9 +669,11 @@ export function wrapInstitutionalAnswerInLanguage(
       (details.length > 0 ? `\n${details.join(" · ")}` : "");
   }
 
-  // Add gentle bilingual label clarity for key structural labels WITHOUT altering values/codes/URLs.
+  // Bilingual labels WITHOUT altering values, codes, dates, or URLs.
   const localizedBody = officialAnswer
-    .replace(/^UNIT\s+(I|II|III|IV|V|VI)$/gm, "UNIT $1 (యూనిట్ $1)")
+    .replace(/^UNIT\s+(I|II|III|IV|V|VI)(?=\s|$|—|–|-)/gm, "UNIT $1 (యూనిట్ $1)")
+    .replace(/\bSemester:\s*/g, "Semester (సెమిస్టర్): ")
+    .replace(/\bPeriods\/Week \(L\/T\/P\):\s*/g, "Periods/Week (L/T/P) (వారానికి పీరియడ్లు): ")
     .replace(/\bOfficial PDF:\s*/g, "Official PDF (అధికారిక PDF): ")
     .replace(/\bCredits:\s*/g, "Credits (క్రెడిట్లు): ");
 

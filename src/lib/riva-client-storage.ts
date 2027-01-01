@@ -9,7 +9,7 @@
  *     because no remote feedback database backend is configured.
  */
 
-export const APP_VERSION = "RIVA AI Version 2";
+export const APP_VERSION = "RIVA AI Version 3";
 
 export const FEEDBACK_CATEGORIES = [
   "Incorrect information",

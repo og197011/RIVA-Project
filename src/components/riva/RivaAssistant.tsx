@@ -171,6 +171,7 @@ export type ChatMessage = {
   provenance?: AssistantProvenance[] | undefined;
   conflicts?: AssistantConflict[] | undefined;
   followUpSuggestions?: string[] | undefined;
+  followUpItems?: Array<{ label: string; prompt: string }> | undefined;
   suppressLinks?: boolean | undefined;
   freshness?: AssistantFreshness | undefined;
   aiMeta?: AssistantAiMeta | undefined;
@@ -499,10 +500,12 @@ function renderFormattedTextBlock(
       /^#{1,4}\s+/.test(l.trim()) ||
       /^---+$/.test(l.trim()) ||
       /^\d+\.\s+/.test(l.trim()) ||
-      /^UNIT\s+(?:I|II|III|IV|V|VI)$/i.test(l.trim()) ||
+      /^\d+\.\d+\s+/.test(l.trim()) ||
+      /^UNIT\s+(?:I|II|III|IV|V|VI)(?:\s|$|—|–|-)/i.test(l.trim()) ||
       /^\s{2,}[-•]\s+/.test(l) ||
       /^[-•*]\s+/.test(l.trim()) ||
-      (isFirstAcademicBlock && ACADEMIC_SUBJECT_HEADING_RE.test(l.trim())),
+      (isFirstAcademicBlock && ACADEMIC_SUBJECT_HEADING_RE.test(l.trim())) ||
+      /^📄\s*[A-Z]{2,5}(?:\/[A-Z0-9]+)?\d{2,3}[A-Z]?\s*[-—–]\s+/.test(l.trim()),
   );
   if (!hasRichStructure) {
     return content;
@@ -511,15 +514,25 @@ function renderFormattedTextBlock(
     <div className="space-y-0.5 whitespace-normal">
       {lines.map((line, li) => {
         const trimmed = line.trim();
-        if (!trimmed) return <div key={`${keyPrefix}-sp-${li}`} className="h-1" />;
-        if (isFirstAcademicBlock && li === 0 && ACADEMIC_SUBJECT_HEADING_RE.test(trimmed)) {
+        if (!trimmed) return <div key={`${keyPrefix}-sp-${li}`} className="h-1.5" />;
+        // Level 1 — Main Subject Heading (neutral, prominent, NO dark-red heading; also handles localized replies)
+        const docPrefixMatch = trimmed.match(/^📄\s*([A-Z]{2,5}(?:\/[A-Z0-9]+)?\d{2,3}[A-Z]?\s*[-—–]\s+.+)$/);
+        if (
+          (isFirstAcademicBlock && li === 0 && ACADEMIC_SUBJECT_HEADING_RE.test(trimmed)) ||
+          Boolean(docPrefixMatch?.[1])
+        ) {
+          const cleanHead = (docPrefixMatch?.[1] ?? trimmed)
+            .replace(/\s*\(\s*R\d{2}[^)]*\)\s*$/i, "")
+            .replace(/\s+(?:Lab\s+)?Syllabus$/i, "")
+            .replace(/^([A-Z]{2,5}(?:\/[A-Z0-9]+)?\d{2,3}[A-Z]?)\s+-\s+/, "$1 — ")
+            .trim();
           return (
             <div
               key={`${keyPrefix}-subj-${li}`}
               data-riva-subject-heading="true"
-              className="pb-1.5 text-[15px] font-semibold leading-snug tracking-tight text-[#8b1e24]"
+              className="mb-1.5 mt-1 border-b border-slate-200/80 pb-1 text-[17px] font-bold leading-snug tracking-tight text-slate-900"
             >
-              {trimmed}
+              {cleanHead}
             </div>
           );
         }
@@ -531,20 +544,33 @@ function renderFormattedTextBlock(
           return (
             <div
               key={`${keyPrefix}-mdh-${li}`}
-              className="pt-1 text-[13px] font-bold text-[#0d2a5c]"
+              className="pt-1.5 pb-0.5 text-[14px] font-semibold text-slate-900"
             >
               {renderInlineBold(heading, `${keyPrefix}-mdhi-${li}`)}
             </div>
           );
         }
-        if (/^UNIT\s+(?:I|II|III|IV|V|VI)$/i.test(trimmed)) {
+        // Level 2 — Unit Headings (standalone `UNIT I`, bilingual `UNIT I (యూనిట్ I)`, or `UNIT I — ...`)
+        if (/^UNIT\s+(?:I|II|III|IV|V|VI)(?:\s*\(యూనిట్\s+(?:I|II|III|IV|V|VI)\)|\s*[—–-]\s+.+)?$/i.test(trimmed)) {
           return (
             <div
               key={`${keyPrefix}-u-${li}`}
               data-riva-unit-heading="true"
-              className="mt-2.5 mb-0.5 text-[12px] font-bold uppercase tracking-wider text-[#0d2a5c]"
+              className="mt-3 mb-1 border-l-2 border-[#0d2a5c]/45 pl-2 text-[14px] font-semibold leading-snug text-slate-900"
             >
-              {trimmed.toUpperCase()}
+              {trimmed}
+            </div>
+          );
+        }
+        // Level 3 — Dotted topic headings (e.g. `1.1 Introduction to Algorithms`)
+        if (/^\d+\.\d+\s+/.test(trimmed) && trimmed.length <= 120) {
+          return (
+            <div
+              key={`${keyPrefix}-sub-${li}`}
+              data-riva-topic-heading="true"
+              className="pt-1.5 pb-0.5 text-[13px] font-medium leading-snug text-slate-800"
+            >
+              {renderInlineBold(trimmed, `${keyPrefix}-subi-${li}`)}
             </div>
           );
         }
@@ -553,9 +579,9 @@ function renderFormattedTextBlock(
           return (
             <div
               key={`${keyPrefix}-n-${li}`}
-              className="flex items-start gap-2 pl-7 py-[1px] text-[12.5px] leading-relaxed text-slate-700"
+              className="flex items-start gap-2 pl-7 py-[1.5px] text-[12.5px] leading-[1.6] text-slate-700"
             >
-              <span className="mt-[7px] h-1.5 w-1.5 shrink-0 rounded-full border border-slate-400" />
+              <span className="mt-[8px] h-1.5 w-1.5 shrink-0 rounded-full border border-slate-400" />
               <span>{renderInlineBold(item, `${keyPrefix}-ni-${li}`)}</span>
             </div>
           );
@@ -565,9 +591,9 @@ function renderFormattedTextBlock(
           return (
             <div
               key={`${keyPrefix}-l-${li}`}
-              className="flex items-start gap-2 pl-3.5 py-[1px] text-[13px] leading-relaxed text-slate-800"
+              className="flex items-start gap-2 pl-3.5 py-[1.5px] text-[13px] leading-[1.6] text-slate-700"
             >
-              <span className="mt-[8px] h-1.5 w-1.5 shrink-0 rounded-full bg-slate-500" />
+              <span className="mt-[8.5px] h-1.5 w-1.5 shrink-0 rounded-full bg-slate-500" />
               <span>{renderInlineBold(item, `${keyPrefix}-li-${li}`)}</span>
             </div>
           );
@@ -577,32 +603,34 @@ function renderFormattedTextBlock(
           return (
             <div
               key={`${keyPrefix}-num-${li}`}
-              className="flex items-start gap-1.5 pl-2 text-[13px] leading-relaxed"
+              className="flex items-start gap-1.5 pl-2 text-[13px] leading-[1.6] text-slate-700"
             >
-              <span className="shrink-0 font-semibold text-[#0d2a5c]">{numMatch[1]}.</span>
+              <span className="shrink-0 font-semibold text-slate-800">{numMatch[1]}.</span>
               <span>{renderInlineBold(numMatch[2] ?? "", `${keyPrefix}-numi-${li}`)}</span>
             </div>
           );
         }
+        // Level 3 — Standalone bold topic/subtopic heading
         if (/^\*\*[^*]+\*\*$/.test(trimmed)) {
           const inner = trimmed.slice(2, -2);
-          const isTopicHeading = /^\d+\.\s+/.test(inner);
+          const isTopicHeading = /^\d+(?:\.\d+)?\.?\s+/.test(inner);
           return (
             <div
               key={`${keyPrefix}-h-${li}`}
               data-riva-topic-heading={isTopicHeading ? "true" : undefined}
               className={
                 isTopicHeading
-                  ? "pt-1.5 pb-0.5 text-[13px] font-semibold text-slate-900"
-                  : "pt-1 text-[13px] font-semibold text-[#0d2a5c]"
+                  ? "pt-1.5 pb-0.5 text-[13px] font-medium text-slate-800"
+                  : "pt-1.5 pb-0.5 text-[13.5px] font-semibold text-slate-900"
               }
             >
               {inner}
             </div>
           );
         }
+        // Level 4 — Normal Body Text
         return (
-          <div key={`${keyPrefix}-p-${li}`} className="text-[13px] leading-relaxed">
+          <div key={`${keyPrefix}-p-${li}`} className="text-[13px] leading-[1.6] text-slate-700">
             {renderInlineBold(line, `${keyPrefix}-pi-${li}`)}
           </div>
         );
@@ -989,6 +1017,19 @@ export function RivaAssistant({
                 ),
               }
             : {}),
+          ...(Array.isArray(data["followUpItems"])
+            ? {
+                followUpItems: (data["followUpItems"] as unknown[]).filter(
+                  (item): item is { label: string; prompt: string } =>
+                    Boolean(
+                      item &&
+                        typeof item === "object" &&
+                        typeof (item as { label?: unknown }).label === "string" &&
+                        typeof (item as { prompt?: unknown }).prompt === "string",
+                    ),
+                ),
+              }
+            : {}),
           ...(data["suppressLinks"] === true ? { suppressLinks: true } : {}),
           ...(data["freshness"] && typeof data["freshness"] === "object"
             ? { freshness: data["freshness"] as AssistantFreshness }
@@ -1062,9 +1103,6 @@ export function RivaAssistant({
           <div className="flex items-center gap-1.5 text-sm font-extrabold leading-tight">
             <span>RIVA Assistant</span>
             <ShieldCheck className="h-3.5 w-3.5 text-emerald-300" />
-          </div>
-          <div className="text-[10.5px] text-white/80">
-            Strict Regulation + Code + Type Retrieval
           </div>
         </div>
         <div className="ml-auto flex items-center gap-1.5">
@@ -1798,22 +1836,27 @@ export function RivaAssistant({
                   !m.error &&
                   isLastMessage &&
                   !busy &&
-                  m.followUpSuggestions &&
-                  m.followUpSuggestions.length > 0 && (
+                  ((m.followUpItems && m.followUpItems.length > 0) ||
+                    (m.followUpSuggestions && m.followUpSuggestions.length > 0)) && (
                     <div
                       data-riva-suggestions="true"
                       className="mt-1.5 flex w-full max-w-[92%] select-none flex-wrap gap-1.5 px-0.5"
                     >
-                      {m.followUpSuggestions.slice(0, 4).map((s) => (
-                        <button
-                          key={s}
-                          type="button"
-                          onClick={() => void sendQuestion(s)}
-                          className="rounded-full border border-[#c9d6ea] bg-white px-2.5 py-1 text-[11px] font-bold text-[#0d2a5c] transition hover:bg-[#e8f0fb]"
-                        >
-                          {s}
-                        </button>
-                      ))}
+                      {(m.followUpItems && m.followUpItems.length > 0
+                        ? m.followUpItems
+                        : (m.followUpSuggestions ?? []).map((s) => ({ label: s, prompt: s }))
+                      )
+                        .slice(0, 4)
+                        .map((item) => (
+                          <button
+                            key={`${item.prompt}:${item.label}`}
+                            type="button"
+                            onClick={() => void sendQuestion(item.prompt)}
+                            className="rounded-full border border-[#c9d6ea] bg-white px-2.5 py-1 text-[11px] font-bold text-[#0d2a5c] transition hover:bg-[#e8f0fb]"
+                          >
+                            {item.label}
+                          </button>
+                        ))}
                     </div>
                   )}
               </div>
@@ -1830,17 +1873,15 @@ export function RivaAssistant({
         </div>
       </div>
 
-      {/* Language Selector (Auto | EN | తెలుగు | Tenglish) */}
+      {/* Three-Option Language Selector (default internal state is "auto") */}
       <div
-        className="flex shrink-0 items-center justify-between gap-2 border-t border-slate-100 bg-slate-50/80 px-3 py-1 text-[10.5px]"
+        className="flex shrink-0 items-center justify-end gap-1.5 border-t border-slate-100 bg-slate-50/80 px-3 py-1.5 text-[11px]"
         role="group"
         aria-label="Response language"
       >
-        <span className="font-semibold text-slate-500">Language:</span>
-        <div className="flex items-center gap-1">
+        <div className="grid grid-cols-3 gap-1">
           {(
             [
-              ["auto", "Auto"],
               ["en", "EN"],
               ["te", "తెలుగు"],
               ["tenglish", "Tenglish"],
@@ -1861,10 +1902,10 @@ export function RivaAssistant({
                   }
                 }
               }}
-              className={`rounded-full px-2 py-0.5 font-bold transition ${
+              className={`rounded-full px-3 py-0.5 text-center font-bold transition ${
                 langPref === val
                   ? "bg-[#0d2a5c] text-white"
-                  : "border border-slate-200 bg-white text-slate-600 hover:border-[#0d2a5c] hover:text-[#0d2a5c]"
+                  : "border border-slate-200 bg-white text-slate-700 hover:border-[#0d2a5c] hover:text-[#0d2a5c]"
               }`}
             >
               {lbl}
@@ -1899,17 +1940,6 @@ export function RivaAssistant({
           <Send className="h-4 w-4" />
         </button>
       </form>
-      <div className="shrink-0 border-t border-slate-100 bg-slate-50 px-3 py-1.5 text-center text-[10.5px] text-slate-500">
-        RIVA Grounded Assistant · Only official RVRJC documents ·{" "}
-        <a
-          href="https://rvrjcce.ac.in"
-          target="_blank"
-          rel="noopener noreferrer"
-          className="font-bold text-[#0d2a5c] hover:underline"
-        >
-          rvrjcce.ac.in
-        </a>
-      </div>
 
       {reportTarget && (
         <FeedbackDialog

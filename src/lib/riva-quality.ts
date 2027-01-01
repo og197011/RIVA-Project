@@ -57,6 +57,10 @@ export type QualityVerifyOptions = {
   compoundPartsCovered?: number | undefined;
   intent?: HighLevelIntent | undefined;
   resultEntities?: ResultEntity[] | undefined;
+  sameSemesterSubjects?:
+    | Array<{ code: string; title: string; reg: string; dept: string; sem: number }>
+    | undefined;
+  availableUnits?: string[] | undefined;
 };
 
 export type QualityVerifyResult = {
@@ -300,15 +304,33 @@ export function splitCompoundQuestion(question: string): CompoundSplitResult {
   };
 }
 
+function expandSlashCodeTokens(rawCode: string): string[] {
+  const clean = rawCode.toUpperCase().trim();
+  if (!clean) return [];
+  if (!clean.includes("/")) return [clean.replace(/[\s\-_.]+/g, "")];
+  const m = clean.match(/^([A-Z/]+?)(\d{2,3}[A-Z]?)$/);
+  if (!m?.[1] || !m[2]) return [clean.replace(/[\s\-_./]+/g, "")];
+  return m[1]
+    .split("/")
+    .filter(Boolean)
+    .map((p) => `${p}${m[2]}`);
+}
+
 /**
- * Generates 2–4 concise, context-aware follow-up question chips tailored to the
- * current domain, active identifiers, and returned entities.
+ * Generates up to 4 grounded, context-aware follow-up question suggestions tailored to the
+ * current domain, active identifiers, verified same-semester sibling subjects, and real units.
+ * Never returns generic low-value prompts ("Periods and credits?", "Course outcomes",
+ * "Course objectives", "Which semester?", "Original PDF").
  */
 export function generateFollowUpSuggestions(
   context: ActiveContext | undefined,
   intent: HighLevelIntent | undefined,
   answerFound: boolean,
   resultEntities?: ResultEntity[] | undefined,
+  sameSemesterSubjects?:
+    | Array<{ code: string; title: string; reg: string; dept: string; sem: number }>
+    | undefined,
+  availableUnits?: string[] | undefined,
 ): string[] {
   const domain = context?.domain ?? "none";
   const reg = context?.regulation || "R24";
@@ -316,12 +338,19 @@ export function generateFollowUpSuggestions(
     context?.department && context.department !== "INSTITUTIONAL" ? context.department : "CSE";
   const code = context?.subjectCode || "";
 
+  const pushUnique = (list: string[], candidate: string) => {
+    const clean = candidate.trim();
+    if (!clean) return;
+    const key = clean.toLowerCase();
+    if (!list.some((x) => x.toLowerCase() === key)) list.push(clean);
+  };
+
   if (!answerFound) {
     if (domain === "subject" && code) {
-      return [`R24 ${code} syllabus`, `R20 ${code} syllabus`, `${reg} ${dept} 4th sem subjects`];
+      return [`R24 ${code} syllabus`, `R20 ${code} syllabus`, `${reg} ${dept} 3rd sem subjects`].slice(0, 4);
     }
     return [
-      "R24 CSE 4th sem subjects",
+      "R24 CSE 3rd sem subjects",
       "R24 CS215 syllabus",
       "R24 B.Tech attendance rules",
       "What is the B.Tech tuition fee?",
@@ -330,28 +359,74 @@ export function generateFollowUpSuggestions(
 
   if (domain === "semester_catalogue") {
     const suggestions: string[] = [];
-    if (context?.semesterScope === "labs") {
-      suggestions.push("Only theory?", "All subjects");
-    } else if (context?.semesterScope === "theory_only") {
-      suggestions.push("Only labs?", "All subjects");
-    } else {
-      suggestions.push("Only labs?", "Only theory?");
-    }
     if (resultEntities && resultEntities.length > 0) {
-      suggestions.push("Explain the first one");
+      for (const ent of resultEntities) {
+        if (!ent.code) continue;
+        const primaryCode = ent.code.includes("/") ? (expandSlashCodeTokens(ent.code)[0] ?? ent.code) : ent.code;
+        pushUnique(suggestions, `${ent.reg || reg} ${primaryCode} syllabus`);
+        if (suggestions.length >= 3) break;
+      }
     }
-    suggestions.push(`${reg} attendance rules`);
+    if (context?.semesterScope === "labs") {
+      pushUnique(suggestions, "Only theory?");
+    } else if (context?.semesterScope === "theory_only") {
+      pushUnique(suggestions, "Only labs?");
+    } else if (suggestions.length < 4) {
+      pushUnique(suggestions, "Only labs?");
+    }
+    if (suggestions.length < 4) pushUnique(suggestions, `${reg} attendance rules`);
     return suggestions.slice(0, 4);
   }
 
   if (domain === "subject" && code) {
-    const suggestions: string[] = ["Periods and credits?"];
-    if (context?.lastUnit && context.lastUnit !== "UNIT V" && context.lastUnit !== "UNIT VI") {
-      suggestions.push("Next unit", "Remaining unit headings");
-    } else {
-      suggestions.push("Course outcomes", "Original PDF");
+    const suggestions: string[] = [];
+    const currentTokens = new Set(expandSlashCodeTokens(code));
+    const currentUnit = (context?.lastUnit || "").toUpperCase().replace(/\s+/g, " ").trim();
+    const realUnits = (availableUnits ?? []).map((u) => u.toUpperCase().replace(/\s+/g, " ").trim()).filter(Boolean);
+
+    // Build verified sibling subjects from exact same (reg, dept, sem)
+    const siblings: string[] = [];
+    if (sameSemesterSubjects && sameSemesterSubjects.length > 0 && context?.semesterNumber) {
+      for (const sib of sameSemesterSubjects) {
+        if (sib.reg.toUpperCase() !== reg.toUpperCase()) continue;
+        if (sib.dept.toUpperCase() !== dept.toUpperCase()) continue;
+        if (sib.sem !== context.semesterNumber) continue;
+        const sibTokens = expandSlashCodeTokens(sib.code);
+        if (sibTokens.some((tok) => currentTokens.has(tok))) continue;
+        const cleanCode = sib.code.includes("/") ? (sibTokens[0] ?? sib.code) : sib.code;
+        if (!/^[A-Z]{2,5}\d{2,3}[A-Z]?$/i.test(cleanCode)) continue;
+        pushUnique(siblings, `Explore ${sib.reg.toUpperCase()} ${cleanCode.toUpperCase()}`);
+      }
     }
-    suggestions.push("Which semester?");
+
+    // If student is inspecting a specific unit, blend unit/topic next-steps with verified siblings
+    if (currentUnit && realUnits.length > 0) {
+      const idx = realUnits.indexOf(currentUnit);
+      if (idx >= 0 && idx + 1 < realUnits.length && realUnits[idx + 1]) {
+        pushUnique(suggestions, `Show ${code} ${realUnits[idx + 1]}`);
+      }
+      pushUnique(suggestions, `Topics in ${code} ${currentUnit}`);
+      for (const s of siblings) {
+        if (suggestions.length >= 4) break;
+        pushUnique(suggestions, s);
+      }
+    } else {
+      // Subject overview -> prioritize up to 4 verified same-semester sibling subjects!
+      for (const s of siblings) {
+        if (suggestions.length >= 4) break;
+        pushUnique(suggestions, s);
+      }
+      if (suggestions.length < 4 && realUnits.length > 0 && realUnits[0]) {
+        pushUnique(suggestions, `Show ${code} ${realUnits[0]}`);
+      }
+      if (suggestions.length < 4 && realUnits.length > 1 && realUnits[1]) {
+        pushUnique(suggestions, `Show ${code} ${realUnits[1]}`);
+      }
+    }
+
+    if (suggestions.length === 0) {
+      pushUnique(suggestions, `${reg} attendance rules`);
+    }
     return suggestions.slice(0, 4);
   }
 
@@ -360,7 +435,7 @@ export function generateFollowUpSuggestions(
       `${reg} SGPA & CGPA calculation`,
       `${reg} minimum credits for promotion`,
       `Convert 8.5 CGPA to percentage under ${reg}`,
-      "Original PDF",
+      "Show latest examination notifications",
     ].slice(0, 4);
   }
 
@@ -405,12 +480,12 @@ export function generateFollowUpSuggestions(
     return [
       "PDFs grouped by regulation",
       "Available official PDFs for CSE department",
-      "R24 CSE 4th sem subjects",
+      "R24 CSE 3rd sem subjects",
     ];
   }
 
   return [
-    "R24 CSE 4th sem subjects",
+    "R24 CSE 3rd sem subjects",
     "R24 CS221 syllabus",
     "R24 B.Tech attendance rules",
     "What is the B.Tech tuition fee?",
@@ -503,6 +578,8 @@ export function verifyResponseQuality(opts: QualityVerifyOptions): QualityVerify
     opts.intent,
     opts.answerFound,
     opts.resultEntities,
+    opts.sameSemesterSubjects,
+    opts.availableUnits,
   );
 
   return { qualityChecks, followUpSuggestions };
