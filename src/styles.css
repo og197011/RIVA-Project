@@ -142,3 +142,59 @@
     color: var(--color-foreground);
   }
 }
+
+@keyframes rvrjc-marquee-scroll {
+  0% {
+    transform: translateX(0%);
+  }
+  100% {
+    transform: translateX(-50%);
+  }
+}
+
+@keyframes rvrjc-logo-marquee {
+  0% {
+    transform: translateX(0%);
+  }
+  100% {
+    transform: translateX(-50%);
+  }
+}
+
+.rvrjc-marquee-track {
+  display: flex;
+  width: max-content;
+  animation: rvrjc-marquee-scroll 42s linear infinite;
+}
+
+.rvrjc-marquee-wrapper:hover .rvrjc-marquee-track {
+  animation-play-state: paused;
+}
+
+.rvrjc-logos-track {
+  display: flex;
+  width: max-content;
+  align-items: center;
+  animation: rvrjc-logo-marquee 55s linear infinite;
+}
+
+.rvrjc-logos-wrapper:hover .rvrjc-logos-track {
+  animation-play-state: paused;
+}
+
+.rvrjc-section-header {
+  font-size: 2rem;
+  font-weight: 700;
+  color: #1b3a57;
+  margin-bottom: 1.25rem;
+  border-bottom: 3px solid #ffd700;
+  display: inline-block;
+  padding-bottom: 0.2rem;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rvrjc-marquee-track,
+  .rvrjc-logos-track {
+    animation: none;
+  }
+}

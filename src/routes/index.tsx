@@ -33,6 +33,7 @@ import {
   CampusMapSection,
   InfoSection,
 } from "@/components/riva/CampusSections";
+import { OfficialLandingPage } from "@/components/riva/OfficialLandingPage";
 import { DocumentPreviewModal, type PreviewMeta } from "@/components/riva/DocumentPreviewModal";
 import { FAQ } from "@/lib/rvrjc-kb";
 import type { RivaStats } from "@/lib/riva-data";
@@ -66,6 +67,7 @@ export const Route = createFileRoute("/")({
 
 type TabId =
   | "home"
+  | "riva"
   | "assistant"
   | "library"
   | "syllabus"
@@ -81,7 +83,7 @@ type TabId =
   | "more";
 
 const NAV_TABS: Array<{ id: TabId; label: string; icon: typeof Home }> = [
-  { id: "home", label: "Home", icon: Home },
+  { id: "riva", label: "RIVA Home", icon: Home },
   { id: "assistant", label: "Ask RIVA", icon: Bot },
   { id: "library", label: "Library", icon: FileSearch },
   { id: "syllabus", label: "Syllabus", icon: BookOpen },
@@ -189,7 +191,7 @@ function parseHashRoute(): TabId {
   if (typeof window === "undefined") return "home";
   const h = window.location.hash.replace(/^#\/?/, "").toLowerCase();
   if (h === "calculators") return "regulations";
-  const valid = NAV_TABS.map((t) => t.id).concat(["apply"]);
+  const valid = NAV_TABS.map((t) => t.id).concat(["home", "apply"]);
   return valid.includes(h as TabId) ? (h as TabId) : "home";
 }
 
@@ -254,30 +256,47 @@ function RivaApp() {
 
   return (
     <div className="min-h-screen bg-[#f6f8fb] text-slate-900">
-      <div className="mx-auto min-h-screen max-w-[1120px] bg-white shadow-xs">
-        {/* Preview Environment Banner (only rendered when VITE_RIVA_PREVIEW_LABEL is set) */}
-        {PREVIEW_LABEL && (
-          <div
-            data-testid="preview-banner"
-            className="bg-[#e2761b] px-4 py-1 text-center text-[11px] font-extrabold tracking-wide text-white"
-          >
-            {PREVIEW_LABEL}
+      {tab === "home" ? (
+        <OfficialLandingPage
+          onOpenRivaHub={() => navigate("riva")}
+          previewLabel={PREVIEW_LABEL}
+        />
+      ) : (
+        <div className="mx-auto min-h-screen max-w-[1120px] bg-white shadow-xs">
+          {/* Preview Environment Banner (only rendered when VITE_RIVA_PREVIEW_LABEL is set) */}
+          {PREVIEW_LABEL && (
+            <div
+              data-testid="preview-banner"
+              className="bg-[#e2761b] px-4 py-1 text-center text-[11px] font-extrabold tracking-wide text-white"
+            >
+              {PREVIEW_LABEL}
+            </div>
+          )}
+
+          {/* Top Institutional Identity Bar + Switch back to Official Website Screen */}
+          <div className="bg-[#0d2a5c] px-4 py-1.5 text-white/90">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+              <span className="font-medium">
+                RIVA — RVRJC Intelligent Virtual Assistant · Official-Source Institutional
+                Repository (Not replacing rvrjcce.ac.in)
+              </span>
+              <button
+                type="button"
+                onClick={() => navigate("home")}
+                className="inline-flex shrink-0 items-center gap-1 rounded-full border border-white/30 bg-white/10 px-2.5 py-0.5 font-bold text-white transition hover:bg-white/20"
+              >
+                <Home className="h-3 w-3" /> Official Site View
+              </button>
+            </div>
           </div>
-        )}
 
-        {/* Top Institutional Identity Bar */}
-        <div className="bg-[#0d2a5c] px-4 py-1.5 text-center text-[11px] font-medium text-white/90">
-          RIVA — RVRJC Intelligent Virtual Assistant · Official-Source Institutional Repository (Not
-          replacing rvrjcce.ac.in)
-        </div>
-
-        {/* Header */}
-        <header className="flex items-center justify-between border-b border-slate-200 bg-white px-4 py-2.5">
-          <button
-            type="button"
-            onClick={() => navigate("home")}
-            className="flex min-w-0 items-center gap-2.5 text-left"
-          >
+          {/* Header */}
+          <header className="flex items-center justify-between border-b border-slate-200 bg-white px-4 py-2.5">
+            <button
+              type="button"
+              onClick={() => navigate("riva")}
+              className="flex min-w-0 items-center gap-2.5 text-left"
+            >
             <img
               src="/img/rvrjc-crest.png"
               alt="R.V.R. & J.C. College of Engineering crest"
@@ -320,8 +339,8 @@ function RivaApp() {
           </div>
         </header>
 
-        {/* Hero (Home only for crisp focus) */}
-        {tab === "home" && (
+        {/* Hero (RIVA Home only for crisp focus) */}
+        {tab === "riva" && (
           <div className="relative h-52 w-full overflow-hidden bg-[#0d2a5c] sm:h-64">
             <img
               src="/img/rvrjc-campus.jpeg"
@@ -373,7 +392,7 @@ function RivaApp() {
 
         {/* Main View */}
         <main className="px-4 py-6 pb-24 sm:px-6">
-          {tab === "home" && (
+          {tab === "riva" && (
             <div className="space-y-6">
               {/* Live Stats Strip */}
               <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
@@ -644,6 +663,7 @@ function RivaApp() {
           </div>
         </footer>
       </div>
+      )}
 
       {/* Mobile Navigation Drawer */}
       {drawerOpen && (
