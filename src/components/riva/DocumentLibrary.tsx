@@ -12,6 +12,7 @@ import {
   AlertCircle,
 } from "lucide-react";
 import type { CatalogueItem } from "@/lib/riva-retrieval";
+import type { PreviewMeta } from "@/components/riva/DocumentPreviewModal";
 
 const DEPTS = [
   "ALL", "CSE", "CSM", "CSD", "CSO", "CSBS", "AI", "AIDS", "QTC",
@@ -72,7 +73,7 @@ export function DocumentLibrary({
   onPreviewUrl,
   onAskAbout,
 }: {
-  onPreviewUrl: (title: string, url: string) => void;
+  onPreviewUrl: (title: string, url: string, meta?: PreviewMeta) => void;
   onAskAbout: (prompt: string) => void;
 }) {
   const [q, setQ] = useState("");
@@ -365,7 +366,11 @@ export function DocumentLibrary({
                     <>
                       <button
                         type="button"
-                        onClick={() => onPreviewUrl(doc.title, doc.url)}
+                        onClick={() =>
+                          onPreviewUrl(doc.title, doc.url, {
+                            ...(doc.src ? { sourcePage: doc.src } : {}),
+                          })
+                        }
                         className="inline-flex items-center gap-1 rounded-lg bg-[#e8f0fb] px-2.5 py-1.5 text-xs font-bold text-[#0d2a5c] hover:bg-[#dbe7f8]"
                       >
                         <Eye className="h-3.5 w-3.5" />

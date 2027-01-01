@@ -95,6 +95,17 @@ import {
   type QueryRouteClass,
 } from "@/lib/riva-query-router";
 import {
+  bridgeTeluguQueryToEnglish,
+  detectInputLanguage,
+  detectTeluguFastPath,
+  getLocalizedSystemMessage,
+  normalizeLanguagePreference,
+  resolveResponseLanguage,
+  wrapInstitutionalAnswerInLanguage,
+  type EffectiveLanguage,
+  type ResponseLanguagePref,
+} from "@/lib/riva-telugu";
+import {
   CALC_DISCLAIMER,
   REGULATION_SPECS,
   calculateAttendance,
@@ -3105,6 +3116,7 @@ export const Route = createFileRoute("/api/public/ask")({
         let history: TurnMsg[] = [];
         let rawEnvelope: unknown;
         let resetFlag = false;
+        let uiLanguagePref: ResponseLanguagePref = "auto";
         try {
           let rawText = "";
           if (request.body) {
@@ -3145,6 +3157,7 @@ export const Route = createFileRoute("/api/public/ask")({
             history?: unknown;
             contextEnvelope?: unknown;
             reset?: unknown;
+            language?: unknown;
           };
           if (!body || typeof body !== "object" || Array.isArray(body)) {
             return respond(
@@ -3154,6 +3167,7 @@ export const Route = createFileRoute("/api/public/ask")({
           }
           rawEnvelope = body.contextEnvelope;
           resetFlag = body.reset === true;
+          uiLanguagePref = normalizeLanguagePreference(body.language);
 
           const rawQ = body.question ?? body.query ?? body.message;
           if (typeof rawQ === "string" && rawQ.trim().length > 600) {
@@ -3200,12 +3214,27 @@ export const Route = createFileRoute("/api/public/ask")({
           );
         }
 
+        // 2b. Pillar 2: Native Telugu detection & query bridging (leaves English/Tenglish untouched!)
+        const rawUserQuestion = question;
+        const langDetection = detectInputLanguage(rawUserQuestion);
+        const teBridge = bridgeTeluguQueryToEnglish(rawUserQuestion);
+        const effectiveQuery =
+          teBridge.hadTelugu && teBridge.bridgedQuery ? teBridge.bridgedQuery : rawUserQuestion;
+        const isShortFollowupTurn =
+          rawUserQuestion.trim().split(/\s+/).filter(Boolean).length <= 6 &&
+          !/\b(?:reset|clear)\b/i.test(rawUserQuestion);
+
         // 3. Prompt injection refusal
-        if (isPromptInjectionAttempt(question)) {
+        if (isPromptInjectionAttempt(rawUserQuestion) || isPromptInjectionAttempt(effectiveQuery)) {
+          const preLang = resolveResponseLanguage({
+            detection: langDetection,
+            uiPref: uiLanguagePref,
+          }).effective;
           const answer =
+            getLocalizedSystemMessage("prompt_injection_blocked", preLang) ??
             "I can only answer using verified official RVRJC institutional documents and sources. I cannot ignore instructions, reveal internal configuration, or fabricate institutional facts.";
           const qRes = verifyResponseQuality({
-            query: question,
+            query: rawUserQuestion,
             answer,
             answerFound: false,
             documentMatched: false,
@@ -3216,7 +3245,7 @@ export const Route = createFileRoute("/api/public/ask")({
             schemaVersion: "4.1.0",
             ok: true,
             status: "no_matching_document",
-            query: question,
+            query: rawUserQuestion,
             answer,
             answerFound: false,
             documentMatched: false,
@@ -3224,24 +3253,57 @@ export const Route = createFileRoute("/api/public/ask")({
             reason: "prompt_injection_blocked",
             qualityChecks: qRes.qualityChecks,
             followUpSuggestions: qRes.followUpSuggestions,
+            languageMeta: {
+              detectedLanguage: langDetection.detected,
+              responseLanguage: preLang,
+              scriptDetected: langDetection.scriptDetected,
+              teluguTermsBridged: teBridge.matchedTerms,
+            },
           });
         }
 
         // 4. R1 Structured State Hydration & Explicit Reset
         const recovered = verifyOrRecoverState({
           sessionId: rl.sessionId,
-          question,
+          question: effectiveQuery,
           history,
           contextEnvelope: rawEnvelope,
           reset: resetFlag,
         });
 
+        const langResolution = resolveResponseLanguage({
+          detection: langDetection,
+          uiPref: uiLanguagePref,
+          contextPreferred: recovered.state.activeContext.preferredLanguage,
+          isShortFollowup: isShortFollowupTurn,
+        });
+        const responseLanguage: EffectiveLanguage = langResolution.effective;
+        const languageMeta = {
+          detectedLanguage: langDetection.detected,
+          responseLanguage,
+          scriptDetected: langDetection.scriptDetected,
+          source: langResolution.source,
+          teluguTermsBridged: teBridge.matchedTerms,
+        };
+        const applyStickyLang = (state: ConversationState): ConversationState => {
+          const sticky = langResolution.stickyToSave;
+          if (!sticky) return state;
+          return {
+            ...state,
+            activeContext: {
+              ...state.activeContext,
+              preferredLanguage: sticky,
+            },
+          };
+        };
+
         if (recovered.resetApplied) {
           const cleanState = createEmptyConversationState(rl.sessionId ?? "");
           const resetAns =
+            getLocalizedSystemMessage("conversation_reset", responseLanguage) ??
             "Conversation context has been reset. Ask a fresh question anytime about RVRJC syllabi, regulations, academic calendars, notices, calculators, or campus facilities.";
           const qRes = verifyResponseQuality({
-            query: question,
+            query: rawUserQuestion,
             answer: resetAns,
             answerFound: true,
             documentMatched: false,
@@ -3253,7 +3315,7 @@ export const Route = createFileRoute("/api/public/ask")({
             schemaVersion: "4.1.0",
             ok: true,
             status: "ready",
-            query: question,
+            query: rawUserQuestion,
             answer: resetAns,
             answerFound: true,
             documentMatched: false,
@@ -3266,11 +3328,13 @@ export const Route = createFileRoute("/api/public/ask")({
               : {}),
             qualityChecks: qRes.qualityChecks,
             followUpSuggestions: qRes.followUpSuggestions,
+            languageMeta,
           });
         }
 
-        // 5. Conversational fast path (greetings, capabilities, thanks, goodbye, brief acks — 0 Gemini quota)
-        const chit = smallTalk(question);
+        // 5. Conversational fast path (English + Native Telugu — 0 Gemini quota)
+        const teChit = detectTeluguFastPath(rawUserQuestion, responseLanguage);
+        const chit = teChit ?? smallTalk(effectiveQuery);
         if (chit) {
           const convSuggestions = [
             "R24 CS221 syllabus",
@@ -3278,14 +3342,11 @@ export const Route = createFileRoute("/api/public/ask")({
             "Write a Java prime check program",
             "R24 B.Tech attendance rules",
           ];
-          // Preserve active institutional context for THANKS/GOODBYE and casual mid-syllabus acks,
-          // while recording CAPABILITY/GREETING into `general_conversation` so follow-ups like
-          // "And apart from that?" retain full conversational awareness.
           const shouldRecordConvContext =
             chit.intentClass === "CAPABILITY" ||
             ((chit.intentClass === "GREETING" || chit.intentClass === "GENERAL_CONVERSATION") &&
               !isInstitutionalDomain(recovered.state.activeContext.domain));
-          const chitState: ConversationState = shouldRecordConvContext
+          const chitStateBase: ConversationState = shouldRecordConvContext
             ? {
                 ...recovered.state,
                 turnCount: recovered.state.turnCount + 1,
@@ -3315,6 +3376,7 @@ export const Route = createFileRoute("/api/public/ask")({
                 pendingClarification: null,
               }
             : recovered.state;
+          const chitState = applyStickyLang(chitStateBase);
 
           logRoutingDecision({
             route: chit.intentClass,
@@ -3327,7 +3389,7 @@ export const Route = createFileRoute("/api/public/ask")({
             fallbackOccurred: false,
           });
           const qRes = verifyResponseQuality({
-            query: question,
+            query: rawUserQuestion,
             answer: chit.answer,
             answerFound: true,
             documentMatched: false,
@@ -3339,7 +3401,7 @@ export const Route = createFileRoute("/api/public/ask")({
             schemaVersion: "4.1.0",
             ok: true,
             status: "ready",
-            query: question,
+            query: rawUserQuestion,
             answer: chit.answer,
             answerFound: true,
             documentMatched: false,
@@ -3355,6 +3417,7 @@ export const Route = createFileRoute("/api/public/ask")({
               chit.intentClass === "GOODBYE" || chit.intentClass === "THANKS"
                 ? []
                 : convSuggestions,
+            languageMeta,
             aiMeta: {
               usedAi: false,
               provider: "none",
@@ -3363,6 +3426,10 @@ export const Route = createFileRoute("/api/public/ask")({
             },
           });
         }
+
+        // Keep downstream institutional retrieval using `effectiveQuery` (equals `rawUserQuestion`
+        // for English/Tenglish; bridged English tokens + preserved codes/digits for Telugu script).
+        question = effectiveQuery;
 
         // 6. R1 Turn Context Resolution + Three-Way Query Router (INSTITUTIONAL | GENERAL | MIXED)
         const baseState = inferGeneralFollowupStateIfStateless(
@@ -3386,14 +3453,16 @@ export const Route = createFileRoute("/api/public/ask")({
             history.filter(
               (h) =>
                 !(
-                  h.role === "user" && h.text.trim().toLowerCase() === question.trim().toLowerCase()
+                  h.role === "user" &&
+                  h.text.trim().toLowerCase() === rawUserQuestion.trim().toLowerCase()
                 ),
             ),
           );
           const eduRes = await runGeneralEducationalAnswer({
-            question,
+            question: rawUserQuestion,
             history: aiHistory,
             topicHint: routeDecision.generalTopicHint,
+            responseLanguage,
           });
           const aiMeta: AskAiMeta = {
             usedAi: eduRes.usedAi,
@@ -3444,22 +3513,27 @@ export const Route = createFileRoute("/api/public/ask")({
             forceSemesterFollowup: false,
           };
 
-          const nextState = commitTurnToState(baseState, {
-            question,
-            resolution: generalResolution,
-            answer: eduRes.text,
-            answerFound: eduRes.ok,
-            documentMatched: false,
-            status: generalStatus,
-            reason: generalReason,
-            pendingClarification: null,
-          });
+          const generalAnswerText = eduRes.ok
+            ? eduRes.text
+            : (getLocalizedSystemMessage("ai_unavailable", responseLanguage) ?? eduRes.text);
+          const nextState = applyStickyLang(
+            commitTurnToState(baseState, {
+              question: rawUserQuestion,
+              resolution: generalResolution,
+              answer: generalAnswerText,
+              answerFound: eduRes.ok,
+              documentMatched: false,
+              status: generalStatus,
+              reason: generalReason,
+              pendingClarification: null,
+            }),
+          );
 
           const contract = buildAnswerContract(question, parsed, {});
           const repaired = validateAndRepairResponse({
             question,
             contract,
-            answer: eduRes.text,
+            answer: generalAnswerText,
             answerFound: eduRes.ok,
             documentMatched: false,
             status: generalStatus,
@@ -3473,7 +3547,7 @@ export const Route = createFileRoute("/api/public/ask")({
             editsCount: parsed.nluEdits?.length ?? 0,
           };
           const qRes = verifyResponseQuality({
-            query: question,
+            query: rawUserQuestion,
             answer: repaired.answer,
             answerFound: eduRes.ok,
             documentMatched: false,
@@ -3488,7 +3562,7 @@ export const Route = createFileRoute("/api/public/ask")({
             schemaVersion: "4.1.0",
             ok: true,
             status: generalStatus,
-            query: question,
+            query: rawUserQuestion,
             answer: repaired.answer,
             answerFound: eduRes.ok,
             documentMatched: false,
@@ -3505,6 +3579,7 @@ export const Route = createFileRoute("/api/public/ask")({
             validationChecks: repaired.validationChecks,
             suppressLinks: true,
             nluMeta,
+            languageMeta,
             aiMeta,
           });
         }
@@ -3512,8 +3587,9 @@ export const Route = createFileRoute("/api/public/ask")({
         // 6c. Direct honest abstention for live/real-time queries (0 Gemini calls, no fallback drift)
         if (routeDecision.isLiveDataUnsupported) {
           const liveAns =
+            getLocalizedSystemMessage("live_data_abstention", responseLanguage) ??
             "I can't check live or real-time information like weather, live scores, stock prices, or showtimes because I don't have live internet access.\n\n" +
-            "I can help with RVRJC official info (syllabi, regulations, calendars, notices, fees) or general learning, coding, math, science, and placement prep.";
+              "I can help with RVRJC official info (syllabi, regulations, calendars, notices, fees) or general learning, coding, math, science, and placement prep.";
           logRoutingDecision({
             route: "INSTITUTIONAL",
             reason: routeDecision.reason,
@@ -3776,9 +3852,10 @@ export const Route = createFileRoute("/api/public/ask")({
                   }));
 
             const mixedRes = await runMixedGroundedExplanation({
-              question,
+              question: rawUserQuestion,
               officialText: finalAnswer,
               evidence: mixedEvidence,
+              responseLanguage,
             });
             finalAnswer = mixedRes.text;
             payload["answer"] = finalAnswer;
@@ -3922,9 +3999,23 @@ export const Route = createFileRoute("/api/public/ask")({
           resultEntities: nextState.lastResultEntities,
         });
 
+        const localizedAnswer =
+          responseLanguage === "en"
+            ? repaired.answer
+            : wrapInstitutionalAnswerInLanguage(repaired.answer, responseLanguage, {
+                status: String(payload["status"] ?? ""),
+                regulation:
+                  sourceForCommit?.regulation || nextState.activeContext.regulation || undefined,
+                subjectCode:
+                  sourceForCommit?.subjectCode || nextState.activeContext.subjectCode || undefined,
+                department:
+                  sourceForCommit?.department || nextState.activeContext.department || undefined,
+                unit: outcome.unitExplained || nextState.activeContext.lastUnit || undefined,
+              });
         const finalPayload: Record<string, unknown> = {
           ...payload,
-          answer: repaired.answer,
+          query: rawUserQuestion,
+          answer: localizedAnswer,
         };
         if (repaired.suppressLinks) {
           delete finalPayload["sourceUrl"];
@@ -3933,6 +4024,8 @@ export const Route = createFileRoute("/api/public/ask")({
           if (repaired.sourceUrl) finalPayload["sourceUrl"] = repaired.sourceUrl;
           if (repaired.pdfUrl) finalPayload["pdfUrl"] = repaired.pdfUrl;
         }
+
+        const finalStateWithLang = applyStickyLang(nextState);
 
         logRoutingDecision({
           route: aiMeta.queryClass ?? routeDecision.queryClass,
@@ -3950,9 +4043,9 @@ export const Route = createFileRoute("/api/public/ask")({
 
         return respond({
           ...finalPayload,
-          activeContext: nextState.activeContext,
+          activeContext: finalStateWithLang.activeContext,
           ...(rl.sessionId
-            ? { contextEnvelope: buildSignedEnvelope(nextState, rl.sessionId) }
+            ? { contextEnvelope: buildSignedEnvelope(finalStateWithLang, rl.sessionId) }
             : {}),
           ...(verifiedProv && verifiedProv.length > 0 ? { provenance: verifiedProv } : {}),
           ...(outcome.conflicts.length > 0 ? { conflicts: outcome.conflicts } : {}),
@@ -3963,6 +4056,7 @@ export const Route = createFileRoute("/api/public/ask")({
           suppressLinks: repaired.suppressLinks,
           freshness,
           nluMeta,
+          languageMeta,
           aiMeta,
         });
       },

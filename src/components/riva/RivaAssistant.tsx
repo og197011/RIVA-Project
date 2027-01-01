@@ -47,6 +47,9 @@ import {
 import type { PreviewMeta } from "@/components/riva/DocumentPreviewModal";
 
 const STORAGE_KEY = "riva_chat_v44";
+const LANG_STORAGE_KEY = "riva_lang_pref_v1";
+
+type LanguagePrefOption = "auto" | "en" | "te" | "tenglish";
 
 export type AssistantNotice = {
   id: string;
@@ -779,6 +782,7 @@ export function RivaAssistant({
   const [bookmarkedPdfs, setBookmarkedPdfs] = useState<BookmarkedPdfEntry[]>([]);
   const [feedbackReports, setFeedbackReports] = useState<FeedbackReport[]>([]);
   const [reportTarget, setReportTarget] = useState<ChatMessage | null>(null);
+  const [langPref, setLangPref] = useState<LanguagePrefOption>("auto");
   const bodyRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
 
@@ -801,6 +805,19 @@ export function RivaAssistant({
       }
     } catch {
       // Ignore corrupt sessionStorage
+    }
+    try {
+      const savedLang = window.localStorage.getItem(LANG_STORAGE_KEY);
+      if (
+        savedLang === "auto" ||
+        savedLang === "en" ||
+        savedLang === "te" ||
+        savedLang === "tenglish"
+      ) {
+        setLangPref(savedLang);
+      }
+    } catch {
+      // Ignore storage errors
     }
     setHistoryItems(loadHistory());
     setSavedAnswers(loadSavedAnswers());
@@ -905,6 +922,7 @@ export function RivaAssistant({
       const payloadBody: Record<string, unknown> = {
         question: q,
         history: nextHistory,
+        ...(langPref !== "auto" ? { language: langPref } : {}),
       };
       if (contextEnvelope !== null && contextEnvelope !== undefined) {
         payloadBody["contextEnvelope"] = contextEnvelope;
@@ -1809,6 +1827,49 @@ export function RivaAssistant({
               <span className="h-2 w-2 animate-bounce rounded-full bg-slate-400 [animation-delay:0.3s]" />
             </div>
           )}
+        </div>
+      </div>
+
+      {/* Language Selector (Auto | EN | తెలుగు | Tenglish) */}
+      <div
+        className="flex shrink-0 items-center justify-between gap-2 border-t border-slate-100 bg-slate-50/80 px-3 py-1 text-[10.5px]"
+        role="group"
+        aria-label="Response language"
+      >
+        <span className="font-semibold text-slate-500">Language:</span>
+        <div className="flex items-center gap-1">
+          {(
+            [
+              ["auto", "Auto"],
+              ["en", "EN"],
+              ["te", "తెలుగు"],
+              ["tenglish", "Tenglish"],
+            ] as const
+          ).map(([val, lbl]) => (
+            <button
+              key={val}
+              type="button"
+              data-testid={`lang-btn-${val}`}
+              aria-pressed={langPref === val}
+              onClick={() => {
+                setLangPref(val);
+                if (typeof window !== "undefined") {
+                  try {
+                    window.localStorage.setItem(LANG_STORAGE_KEY, val);
+                  } catch {
+                    // Ignore
+                  }
+                }
+              }}
+              className={`rounded-full px-2 py-0.5 font-bold transition ${
+                langPref === val
+                  ? "bg-[#0d2a5c] text-white"
+                  : "border border-slate-200 bg-white text-slate-600 hover:border-[#0d2a5c] hover:text-[#0d2a5c]"
+              }`}
+            >
+              {lbl}
+            </button>
+          ))}
         </div>
       </div>
 

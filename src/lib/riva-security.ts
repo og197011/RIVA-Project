@@ -208,7 +208,7 @@ export function getRateBucketCount(): number {
 export function checkDualRateLimit(
   request: Request,
   options: {
-    routePrefix: "ask" | "docs" | "notices" | "stats";
+    routePrefix: "ask" | "docs" | "notices" | "stats" | "pdf-preview";
     sessionLimit: number;
     sessionWindowMs?: number;
     sessionBurstLimit?: number;

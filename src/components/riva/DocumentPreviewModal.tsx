@@ -176,9 +176,14 @@ export function DocumentPreviewModal({
             method: "GET",
             signal: controller.signal,
           });
-          const data = (await detailRes.json().catch(() => null)) as { message?: unknown } | null;
-          if (typeof data?.message === "string" && data.message.trim()) {
-            msg = data.message.trim();
+          const detailCt = (detailRes.headers.get("content-type") ?? "").toLowerCase();
+          if (detailCt.includes("application/json")) {
+            const data = (await detailRes.json().catch(() => null)) as { message?: unknown } | null;
+            if (typeof data?.message === "string" && data.message.trim()) {
+              msg = data.message.trim();
+            }
+          } else {
+            await detailRes.body?.cancel().catch(() => {});
           }
         } catch {
           // Keep status-based safe message

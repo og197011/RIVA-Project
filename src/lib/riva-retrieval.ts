@@ -14,6 +14,7 @@
 
 import { normalizeStudentQuery } from "./riva-nlu-normalize";
 import { sanitizeDocumentText, safeExternalUrl } from "./riva-security";
+import { detectSubjectAliasMention } from "./riva-subject-aliases";
 
 export type RetrievalDoc = {
   id: string;
@@ -507,6 +508,14 @@ export function filterNotices(
       for (const t of qTerms) {
         if (t === "fee" || t === "fees") {
           if (!/\b(fee|fees|revaluat)/i.test(hay)) return false;
+        } else if (t === "supply" || t === "supple" || t === "suppy") {
+          if (!/\b(supple|supplementary)\b/i.test(hay)) return false;
+        } else if (t === "reval") {
+          if (!/\b(revaluat|reval)/i.test(hay)) return false;
+        } else if (t === "tt" || t === "timetable") {
+          if (!/\b(time\s*table|timetable|schedule)\b/i.test(hay)) return false;
+        } else if (t === "mid" || t === "mids" || t === "sessional") {
+          if (!/\b(mid|mids|sessional|internal)\b/i.test(hay)) return false;
         } else if (t === "exam" || t === "examination" || t === "exams") {
           if (
             n.category !== "examination" &&
@@ -1191,8 +1200,48 @@ export function searchCatalogue(
 ): { total: number; page: number; limit: number; totalPages: number; items: CatalogueItem[] } {
   const qRaw = (opts.q ?? "").trim();
   const qNorm = qRaw.toLowerCase();
-  const qCodeNorm = qRaw.length >= 3 && /^[a-z0-9\-_.\s]+$/i.test(qRaw) ? normalizeSubjectCode(qRaw) : "";
+  const extractedCodes = qRaw ? extractSubjectCodes(qRaw) : [];
+  const extractedCodeKeys = extractedCodes.map((c) => c.key);
+  const qCodeNorm =
+    extractedCodeKeys[0] ??
+    (qRaw.length >= 3 && /^[a-z0-9\-_.\s]+$/i.test(qRaw) && !/\br\s*-?\s*\d{2}\b/i.test(qRaw)
+      ? normalizeSubjectCode(qRaw)
+      : "");
   const qRegInline = normalizeRegulation(qRaw);
+  const qAlias = qRaw ? detectSubjectAliasMention(qRaw) : null;
+  const DEPT_ALIAS_MAP: Record<string, string> = {
+    mech: "ME",
+    mechanical: "ME",
+    civil: "CE",
+    chem: "CHEMICAL",
+    chemical: "CHEMICAL",
+    aiml: "CSM",
+    "ai&ml": "CSM",
+    csm: "CSM",
+    csd: "CSD",
+    "data science": "CSD",
+    cso: "CSO",
+    iot: "CSO",
+    csbs: "CSBS",
+    aids: "AIDS",
+    "ai&ds": "AIDS",
+    cse: "CSE",
+    "computer science": "CSE",
+    ece: "ECE",
+    electronics: "ECE",
+    eee: "EEE",
+    electrical: "EEE",
+    it: "IT",
+  };
+  let qDeptAlias = "";
+  let qDeptAliasPhrase = "";
+  for (const [k, v] of Object.entries(DEPT_ALIAS_MAP)) {
+    if (new RegExp(`\\b${k.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "i").test(qRaw)) {
+      qDeptAlias = v;
+      qDeptAliasPhrase = k;
+      break;
+    }
+  }
   const deptF = (opts.dept ?? "").toUpperCase().trim();
   const regF = normalizeRegulation(opts.reg ?? "") || (opts.reg ?? "").toUpperCase().trim();
   const catF = (opts.cat ?? "").toLowerCase().trim();
@@ -1201,10 +1250,21 @@ export function searchCatalogue(
   const statusF = (opts.status ?? "").toLowerCase().trim();
   const availF = (opts.avail ?? "").toLowerCase().trim();
 
+  const aliasStop = new Set(
+    qAlias
+      ? qAlias.rawMatch
+          .toLowerCase()
+          .split(/\s+/)
+          .filter(Boolean)
+      : [],
+  );
+  const codeStop = new Set(extractedCodes.map((c) => c.raw.toLowerCase()));
+  const deptStop = new Set(qDeptAliasPhrase ? qDeptAliasPhrase.split(/\s+/).filter(Boolean) : []);
   const terms = qNorm
     .replace(/\br\s*-?\s*\d{2}\b/gi, " ")
     .split(/\s+/)
-    .filter((w) => w.length > 0);
+    .filter((w) => w.length > 0 && !aliasStop.has(w) && !codeStop.has(w));
+  const aliasMatchedTerms = terms.filter((w) => !deptStop.has(w));
 
   const scored: Array<{ item: CatalogueItem; rank: number }> = [];
   for (const it of items) {
@@ -1219,24 +1279,40 @@ export function searchCatalogue(
     let rank = 0;
     if (qRaw) {
       const codeNorm = it.code ? normalizeSubjectCode(it.code) : "";
-      const exactCode = qCodeNorm && codeNorm && codeNorm === qCodeNorm;
+      const exactCode =
+        Boolean(codeNorm) &&
+        (extractedCodeKeys.includes(codeNorm) || (Boolean(qCodeNorm) && codeNorm === qCodeNorm));
       const hay = `${it.id} ${it.code} ${it.title} ${it.dept} ${it.reg} ${it.type} ${it.cat} ${it.url}`.toLowerCase();
+      const aliasHit = qAlias
+        ? qAlias.titleTerms.some((tt) => it.title.toLowerCase().includes(tt.toLowerCase()))
+        : false;
+      const deptAliasHit = Boolean(qDeptAlias && it.dept.toUpperCase() === qDeptAlias);
+
       if (exactCode) rank += 1000;
       else if (codeNorm && qCodeNorm && codeNorm.includes(qCodeNorm)) rank += 400;
-      if (qRegInline && it.reg === qRegInline) rank += 200;
+      else if (extractedCodeKeys.length > 0) continue; // explicit subject code requested — never substitute!
+      if (aliasHit) rank += 650;
+      else if (qAlias && extractedCodeKeys.length === 0) continue; // explicit subject alias requested — never flood with unrelated docs!
+      if (deptAliasHit) rank += 160;
+      else if (qDeptAlias && extractedCodeKeys.length === 0 && !qAlias) continue;
+      if (qRegInline && it.reg === qRegInline) rank += 220;
       else if (qRegInline && it.reg && it.reg !== qRegInline) continue; // strict regulation inline!
+      if (qRegInline && !it.reg && !it.title.toUpperCase().includes(qRegInline)) continue;
       if (it.id.toLowerCase() === qNorm) rank += 900;
-      if (terms.length > 0) {
-        const hits = terms.filter((t) => hay.includes(t)).length;
-        if (hits < terms.length && !exactCode) continue;
+
+      const checkTerms = aliasHit || deptAliasHit ? aliasMatchedTerms : terms;
+      if (checkTerms.length > 0) {
+        const hits = checkTerms.filter((t) => hay.includes(t)).length;
+        if (hits < checkTerms.length && !exactCode) continue;
         rank += hits * 20;
-      } else if (!exactCode && !qRegInline) {
+      } else if (!exactCode && !aliasHit && !deptAliasHit && !qRegInline) {
         continue;
       }
       if (it.title.toLowerCase().includes(qNorm)) rank += 120;
     }
-    if (it.status === "verified_official") rank += 15;
-    if (it.avail === "available") rank += 10;
+    if (it.status === "verified_official") rank += 25;
+    if (it.avail === "available") rank += 15;
+    if (it.reg === "R26" || it.reg === "R24" || it.reg === "R20") rank += 5;
     scored.push({ item: it, rank });
   }
 

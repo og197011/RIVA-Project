@@ -128,14 +128,6 @@ function RootComponent() {
 
   return (
     <QueryClientProvider client={queryClient}>
-      {PREVIEW_LABEL && (
-        <div
-          role="status"
-          className="w-full bg-amber-500 px-3 py-1 text-center text-[11.5px] font-bold tracking-wide text-slate-950"
-        >
-          Preview Build: {PREVIEW_LABEL}
-        </div>
-      )}
       {/* Required: nested routes render here. Removing <Outlet /> breaks all child routes. */}
       <Outlet />
     </QueryClientProvider>

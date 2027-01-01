@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { BookOpen, ExternalLink, Eye, Loader2, ShieldCheck } from "lucide-react";
 import type { CatalogueItem } from "@/lib/riva-retrieval";
+import type { PreviewMeta } from "@/components/riva/DocumentPreviewModal";
 
 const DEPT_LIST = [
   ["CSE", "Computer Science & Engineering", "CSE"],
@@ -27,7 +28,7 @@ export function SyllabusExplorer({
   onPreviewUrl,
   onAskAbout,
 }: {
-  onPreviewUrl: (title: string, url: string) => void;
+  onPreviewUrl: (title: string, url: string, meta?: PreviewMeta) => void;
   onAskAbout: (prompt: string) => void;
 }) {
   const [dept, setDept] = useState("CSE");
@@ -198,7 +199,11 @@ export function SyllabusExplorer({
               <div className="mt-3 flex flex-wrap gap-2">
                 <button
                   type="button"
-                  onClick={() => onPreviewUrl(item.title, item.url)}
+                  onClick={() =>
+                    onPreviewUrl(item.title, item.url, {
+                      ...(item.src ? { sourcePage: item.src } : {}),
+                    })
+                  }
                   className="inline-flex items-center gap-1 rounded-lg bg-[#e8f0fb] px-2.5 py-1 text-[11px] font-bold text-[#0d2a5c]"
                 >
                   <Eye className="h-3 w-3" /> Preview

@@ -161,10 +161,16 @@ async function fetchOfficialWithSafeRedirects(
   };
 }
 
-function pdfResponseHeaders(filename: string, contentLength?: number): Record<string, string> {
+function pdfResponseHeaders(
+  filename: string,
+  contentLength?: number,
+  proxyMode: "stream" | "head" = "stream",
+): Record<string, string> {
   return {
     "Content-Type": "application/pdf",
     "Content-Disposition": `inline; filename="${filename}"`,
+    "Accept-Ranges": "none",
+    "X-RIVA-Proxy-Mode": proxyMode,
     "X-Content-Type-Options": "nosniff",
     "X-Frame-Options": "SAMEORIGIN",
     "Content-Security-Policy": "frame-ancestors 'self'",
@@ -176,7 +182,7 @@ function pdfResponseHeaders(filename: string, contentLength?: number): Record<st
 
 async function handlePdfPreview(request: Request, isHead: boolean): Promise<Response> {
   const rl = checkDualRateLimit(request, {
-    routePrefix: "docs",
+    routePrefix: "pdf-preview",
     sessionLimit: 60,
     ipAggregateLimit: 600,
     ipInvalidCookieLimit: 10,
@@ -261,11 +267,12 @@ async function handlePdfPreview(request: Request, isHead: boolean): Promise<Resp
       headers: pdfResponseHeaders(
         sanitizePdfFilename(finalUrl),
         res.status === 200 && Number.isFinite(len) && len > 0 ? len : undefined,
+        "head",
       ),
     });
   }
 
-  // GET: stream/buffer with strict 25 MB cap & %PDF- authenticity validation.
+  // GET: true streaming with upfront %PDF- magic-byte check & strict 25 MB cap (no double-buffering).
   const fetched = await fetchOfficialWithSafeRedirects(targetUrl, "GET");
   if ("error" in fetched) return fetched.error;
   const { res, finalUrl } = fetched;
@@ -288,7 +295,6 @@ async function handlePdfPreview(request: Request, isHead: boolean): Promise<Resp
       "This official PDF is too large for inline preview (over 25 MB). Use Open / Download to view it directly.",
     );
   }
-  const ct = (res.headers.get("content-type") ?? "").toLowerCase();
   if (!res.body) {
     return jsonError(
       502,
@@ -298,35 +304,21 @@ async function handlePdfPreview(request: Request, isHead: boolean): Promise<Resp
   }
 
   const reader = res.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  let checkedMagic = false;
+  const preambleChunks: Uint8Array[] = [];
+  let preambleBytes = 0;
+  let streamDone = false;
+
+  // Peek up to 69 bytes so `%PDF-` magic-byte verification runs BEFORE sending HTTP 200 headers.
   try {
-    while (true) {
+    while (preambleBytes < 69) {
       const { done, value } = await reader.read();
-      if (done) break;
-      if (!value || value.byteLength === 0) continue;
-      if (!checkedMagic) {
-        checkedMagic = true;
-        if (!ct.includes("application/pdf") && !startsWithPdfMagic(value)) {
-          await reader.cancel().catch(() => {});
-          return jsonError(
-            415,
-            "upstream_not_pdf",
-            "This official link returned non-PDF content (for example a web page). Use Open / Download or Source Page instead.",
-          );
-        }
-        if (ct.includes("text/html") && !startsWithPdfMagic(value)) {
-          await reader.cancel().catch(() => {});
-          return jsonError(
-            415,
-            "upstream_not_pdf",
-            "The official server returned HTML instead of a PDF. Use Open / Download or Source Page instead.",
-          );
-        }
+      if (done) {
+        streamDone = true;
+        break;
       }
-      total += value.byteLength;
-      if (total > MAX_PDF_BYTES) {
+      if (!value || value.byteLength === 0) continue;
+      preambleBytes += value.byteLength;
+      if (preambleBytes > MAX_PDF_BYTES) {
         await reader.cancel().catch(() => {});
         return jsonError(
           413,
@@ -334,9 +326,19 @@ async function handlePdfPreview(request: Request, isHead: boolean): Promise<Resp
           "This official PDF exceeded the 25 MB inline preview cap. Use Open / Download to open it directly.",
         );
       }
-      chunks.push(value);
+      preambleChunks.push(value);
+      if (preambleBytes >= 5) {
+        const probe = new Uint8Array(preambleBytes);
+        let pos = 0;
+        for (const ch of preambleChunks) {
+          probe.set(ch, pos);
+          pos += ch.byteLength;
+        }
+        if (startsWithPdfMagic(probe)) break;
+      }
     }
   } catch (err) {
+    await reader.cancel().catch(() => {});
     const isTimeout =
       err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError");
     return jsonError(
@@ -346,7 +348,8 @@ async function handlePdfPreview(request: Request, isHead: boolean): Promise<Resp
     );
   }
 
-  if (total === 0) {
+  if (preambleBytes === 0) {
+    await reader.cancel().catch(() => {});
     return jsonError(
       502,
       "upstream_empty",
@@ -354,23 +357,65 @@ async function handlePdfPreview(request: Request, isHead: boolean): Promise<Resp
     );
   }
 
-  const merged = new Uint8Array(total);
-  let offset = 0;
-  for (const ch of chunks) {
-    merged.set(ch, offset);
-    offset += ch.byteLength;
+  const preamble = new Uint8Array(preambleBytes);
+  let pOffset = 0;
+  for (const ch of preambleChunks) {
+    preamble.set(ch, pOffset);
+    pOffset += ch.byteLength;
   }
-  if (!startsWithPdfMagic(merged)) {
+  if (!startsWithPdfMagic(preamble)) {
+    await reader.cancel().catch(() => {});
     return jsonError(
       415,
       "upstream_not_pdf",
-      "The upstream response was not a valid PDF file. Use Open / Download or Source Page instead.",
+      "This official link returned non-PDF content (for example a web page). Use Open / Download or Source Page instead.",
     );
   }
 
-  return new Response(merged, {
+  // Pump remaining chunks directly through a ReadableStream (peak memory = single chunk).
+  let totalStreamed = preambleBytes;
+  const pdfStream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(preamble);
+      if (streamDone) {
+        controller.close();
+      }
+    },
+    async pull(controller) {
+      try {
+        const { done, value } = await reader.read();
+        if (done) {
+          controller.close();
+          return;
+        }
+        if (!value || value.byteLength === 0) return;
+        totalStreamed += value.byteLength;
+        if (totalStreamed > MAX_PDF_BYTES) {
+          await reader.cancel().catch(() => {});
+          controller.error(new Error("PDF exceeded 25 MB inline preview limit"));
+          return;
+        }
+        controller.enqueue(value);
+      } catch (err) {
+        await reader.cancel().catch(() => {});
+        controller.error(err);
+      }
+    },
+    async cancel() {
+      await reader.cancel().catch(() => {});
+    },
+  });
+
+  const safeLen =
+    Number.isFinite(len) && len > 0 && len <= MAX_PDF_BYTES && len >= preambleBytes
+      ? len
+      : streamDone
+        ? preambleBytes
+        : undefined;
+
+  return new Response(pdfStream, {
     status: 200,
-    headers: pdfResponseHeaders(sanitizePdfFilename(finalUrl), total),
+    headers: pdfResponseHeaders(sanitizePdfFilename(finalUrl), safeLen, "stream"),
   });
 }
 

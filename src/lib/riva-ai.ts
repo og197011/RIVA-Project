@@ -190,6 +190,7 @@ export type RivaAiProvider = {
     question: string;
     history?: AiChatMessage[] | undefined;
     topicHint?: string | undefined;
+    responseLanguage?: "en" | "te" | "tenglish" | undefined;
     maxOutputTokens?: number | undefined;
   }) => Promise<AiChatCompletionResult>;
   explainGroundedInstitutional: (opts: {
@@ -197,6 +198,7 @@ export type RivaAiProvider = {
     officialText: string;
     evidence: GroundedEvidence[];
     history?: AiChatMessage[] | undefined;
+    responseLanguage?: "en" | "te" | "tenglish" | undefined;
     maxOutputTokens?: number | undefined;
   }) => Promise<AiChatCompletionResult>;
 };
@@ -1661,11 +1663,23 @@ export function getAiProvider(): RivaAiProvider {
         model: res.model,
       };
     },
-    generateEducationalAnswer: async ({ question, history, topicHint, maxOutputTokens }) => {
+    generateEducationalAnswer: async ({
+      question,
+      history,
+      topicHint,
+      responseLanguage,
+      maxOutputTokens,
+    }) => {
       const safeTopic = topicHint
         ? `Active educational topic hint: ${topicHint.slice(0, 80)}\n`
         : "";
-      const userPrompt = `${safeTopic}Student Question: ${question.slice(0, 600)}`;
+      const langLine =
+        responseLanguage === "te"
+          ? "Language instruction: Respond in natural, clear Telugu script (తెలుగు). Keep programming code, syntax, regulation codes (R20/R24/R26), subject codes (CS215, CS221, etc.), SGPA/CGPA/CIE/SEE, and technical terms in English where helpful.\n"
+          : responseLanguage === "tenglish"
+            ? "Language instruction: Respond in clear, friendly Romanized Telugu (Tenglish) mixed naturally with English technical terms and exact academic codes.\n"
+            : "";
+      const userPrompt = `${safeTopic}${langLine}Student Question: ${question.slice(0, 600)}`;
       return callProviderChat(settings, {
         op: "general_educational",
         systemPrompt: GENERAL_EDUCATIONAL_SYSTEM_PROMPT,
@@ -1682,15 +1696,22 @@ export function getAiProvider(): RivaAiProvider {
       officialText,
       evidence,
       history,
+      responseLanguage,
       maxOutputTokens,
     }) => {
       const cleanedOfficial = sanitizeDocumentText(officialText).text.slice(0, 3500);
       const evidenceBlock = buildEvidenceTextBlock(evidence);
+      const langLine =
+        responseLanguage === "te"
+          ? "\nRespond in clear, natural Telugu script (తెలుగు) while keeping ALL regulation tags (R20/R24/R26), subject codes, unit numerals, marks, credits, L-T-P tuples, dates, fees, clause numbers, and URLs verbatim in English/digits."
+          : responseLanguage === "tenglish"
+            ? "\nRespond in clear Romanized Telugu (Tenglish) while keeping ALL regulation tags, subject codes, numbers, dates, fees, clause numbers, and URLs verbatim."
+            : "";
       const userPrompt =
         `Student Question: ${question.slice(0, 600)}\n\n` +
         `Official Retrieved Information (authoritative source of truth — already displayed verbatim to the student):\n${cleanedOfficial}` +
         (evidenceBlock ? `\n\nStructured Evidence Metadata:\n${evidenceBlock}` : "") +
-        "\n\nNow write a clear, concise student-friendly explanation/study guide based ONLY on the official information above.";
+        `\n\nNow write a clear, concise student-friendly explanation/study guide based ONLY on the official information above.${langLine}`;
       return callProviderChat(settings, {
         op: "mixed_grounded_explanation",
         systemPrompt: MIXED_GROUNDED_SYSTEM_PROMPT,
@@ -2148,6 +2169,7 @@ export async function runGeneralEducationalAnswer(opts: {
   question: string;
   history?: AiChatMessage[] | undefined;
   topicHint?: string | undefined;
+  responseLanguage?: "en" | "te" | "tenglish" | undefined;
   provider?: RivaAiProvider | undefined;
   maxOutputTokens?: number | undefined;
 }): Promise<AiEducationalResult> {
@@ -2172,6 +2194,7 @@ export async function runGeneralEducationalAnswer(opts: {
       question: opts.question,
       history: opts.history,
       topicHint: opts.topicHint,
+      responseLanguage: opts.responseLanguage,
       maxOutputTokens: opts.maxOutputTokens,
     });
 
@@ -2258,6 +2281,7 @@ export async function runMixedGroundedExplanation(opts: {
   officialText: string;
   evidence: GroundedEvidence[];
   history?: AiChatMessage[] | undefined;
+  responseLanguage?: "en" | "te" | "tenglish" | undefined;
   provider?: RivaAiProvider | undefined;
   maxOutputTokens?: number | undefined;
 }): Promise<AiMixedExplanationResult> {
@@ -2284,6 +2308,7 @@ export async function runMixedGroundedExplanation(opts: {
       officialText: opts.officialText,
       evidence: opts.evidence,
       history: opts.history,
+      responseLanguage: opts.responseLanguage,
       maxOutputTokens: opts.maxOutputTokens,
     });
 

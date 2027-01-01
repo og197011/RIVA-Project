@@ -83,6 +83,7 @@ export type ActiveContext = {
   semesterType?: "Odd" | "Even" | undefined;
   studyYear: string;
   generalTopic?: string | undefined;
+  preferredLanguage?: "en" | "te" | "tenglish" | undefined;
   turnUpdated: number;
 };
 
@@ -2567,6 +2568,9 @@ export function commitTurnToState(
 
   const nextCtx: ActiveContext = {
     ...res.effectiveContext,
+    ...(prevState.activeContext.preferredLanguage && !res.effectiveContext.preferredLanguage
+      ? { preferredLanguage: prevState.activeContext.preferredLanguage }
+      : {}),
     turnUpdated: nextTurn,
   };
 

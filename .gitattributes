@@ -1,0 +1,2 @@
+# Keep auto-generated route tree in LF so Vite/TanStack Router on Windows doesn't dirty git status
+src/routeTree.gen.ts text eol=lf

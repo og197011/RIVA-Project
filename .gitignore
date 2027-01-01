@@ -52,3 +52,6 @@ institutional_knowledge/metadata/institutional_kb_v4.json
 .env
 .env.*
 !.env.example
+
+# Local QA evidence & Chrome CDP profiles (preserved on disk, never committed)
+RIVA_QA/

@@ -8,8 +8,8 @@ import { defineConfig } from "@lovable.dev/vite-tanstack-config";
 
 const previewBranch = process.env["BRANCH"] ?? "";
 const previewLabel =
-  previewBranch === "ai-prototype"
-    ? "AI Prototype — Gemini 3.1 Flash Lite"
+  previewBranch === "ai-prototype" || previewBranch === "riva-ai-version-2"
+    ? "RIVA AI Version 2"
     : previewBranch === "deployment.7"
       ? "Deployment.7 — RIVA Final Repair.7"
       : previewBranch === "deployment.6"
